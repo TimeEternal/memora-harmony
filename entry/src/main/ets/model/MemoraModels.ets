@@ -1,6 +1,6 @@
 /**
  * Memora (拾忆) HarmonyOS NEXT core domain models.
- * Mirrors memora-server/docs/openapi.yaml 1:1.
+ * Mirrors memora-server/docs/openapi.yaml 1:1 with location-aware context & proactive push fields.
  */
 
 export type SpaceType = 'personal' | 'shared';
@@ -8,48 +8,76 @@ export type SpaceRole = 'owner' | 'editor' | 'viewer';
 export type MemoryPrivacy = 'cloud' | 'local_only';
 export type MemoryLifecycle = 'active' | 'archived' | 'temp' | 'deleted';
 export type MemoryRelationType = 'supersedes' | 'supplement' | 'same_topic';
+export type MemoryCategory = 'coupon' | 'dining' | 'notice' | 'order' | 'pickup' | 'reference' | 'other';
+export type CardVisualKind = 'photo_food' | 'voucher' | 'photo_desk' | 'notice_stack' | 'pickup_code' | 'private_id';
 
 export interface SpaceItem {
   spaceId: string;
   ownerId: string;
   name: string;
   spaceType: SpaceType;
+  memberCount: number;
   inviteCode?: string;
   syncVersion: number;
 }
 
+export interface LocationContext {
+  locationName: string;         // e.g. "西湖大道88号"
+  businessDistrict: string;     // e.g. "西湖商圈"
+  latitude?: number;
+  longitude?: number;
+  geofenceRadiusMeters: number; // default 500m
+  geofenceEnabled: boolean;
+  distanceMeters?: number;      // computed dynamically against current GPS
+}
+
 export interface ExtractedFields {
   title?: string;
-  category?: 'coupon' | 'dining' | 'notice' | 'order' | 'reference' | 'other';
-  expiryDate?: string | null;
+  category?: MemoryCategory;
+  expiryDate?: string;
   expiryYearConfirmed?: boolean;
-  bookingDeadline?: string | null;
+  bookingDeadline?: string;
   actionConditions?: string[];
-  merchantOrPlace?: string | null;
-  phoneNumber?: string | null;
-  pickupOrVoucherCode?: string | null;
-  amountPaid?: string | null;
+  merchantOrPlace?: string;
+  phoneNumber?: string;
+  pickupOrVoucherCode?: string;
+  amountPaid?: string;
   implicitTags?: string[];
   speculativeVisualTags?: string[];
-  suggestedRemindHint?: string | null;
+  suggestedRemindHint?: string;
   modelSource?: string;
 }
 
 export interface MemoryCard {
   memoryId: string;
   spaceId: string;
+  spaceName: string;
+  isSharedSpace: boolean;
   threadId?: string;
+  threadCount: number;
+  previousNoticeSummary?: string;
   privacy: MemoryPrivacy;
   lifecycle: MemoryLifecycle;
+  category: MemoryCategory;
+  visualKind: CardVisualKind;
+  heroHeight: number;           // Varying height for crisp 2-column masonry rhythm
+  heroBgHex: string;
+  heroAccentHex: string;
+  heroHeadline: string;         // Visual overlay headline for non-photo cards (e.g., "¥198 双人餐")
+  heroSubline: string;
   title: string;
   userNote: string;
   attachedUrl?: string;
   localImageUri: string;
   ocrText: string;
+  urgencyBadge?: string;        // e.g. "剩2天预约"
+  location?: LocationContext;
   aiFields?: ExtractedFields;
   userFields?: ExtractedFields;
+  primaryActionLabel: string;
+  secondaryActionLabel: string;
   syncVersion: number;
-  updatedAt: string;
+  updatedAtLabel: string;
 }
 
 export interface MemoryLink {
@@ -62,9 +90,29 @@ export interface MemoryLink {
   confirmed: boolean;
 }
 
+export interface ContextRecommendation {
+  id: string;
+  triggerType: 'geofence' | 'deadline' | 'habit' | 'shared_update';
+  bannerLabel: string;          // Thin home banner text, e.g. "西湖商圈 · 附近有 2 条你存过的记忆"
+  pushTitle: string;            // Simulated HarmonyOS Push notification title
+  pushBody: string;             // Masked safe preview
+  targetMemoryId: string;
+  matchedCount: number;
+}
+
+export interface VoiceParsePreview {
+  inferredLocation: string;
+  inferredDistrict: string;
+  inferredSpaceId: string;
+  inferredSpaceName: string;
+  inferredCategory: MemoryCategory;
+  inferredHint: string;
+  suggestedThreadTitle?: string;
+}
+
 export interface ByokConfig {
-  baseUrl: string;      // e.g. https://openrouter.ai/api/v1 (HTTPS only, domain-bound)
-  model: string;        // e.g. ~z-ai/glm-latest:free or user's chosen vision/text model
+  baseUrl: string;
+  model: string;
   dailyLimit: number;
   wifiOnly: boolean;
 }
