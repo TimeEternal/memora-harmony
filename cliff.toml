@@ -1,0 +1,60 @@
+# git-cliff configuration for Memora HarmonyOS Client (拾忆鸿蒙端)
+# Docs: https://git-cliff.org/docs/configuration
+
+[changelog]
+header = """
+# 更新日志\n
+"""
+body = """
+{% if version %}\
+    ## {{ version | trim_start_matches(pat="v") }} ({{ timestamp | date(format="%Y-%m-%d") }})
+{% else %}\
+    ## 最近更新
+{% endif %}\
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim | upper_first }}
+{% for commit in commits %}
+- {% if commit.scope %}**{{ commit.scope }}**: {% endif %}\
+{% if commit.breaking %}[**破坏性变更**] {% endif %}\
+{{ commit.message | split(pat="\n") | first | trim }} \
+([{{ commit.id | truncate(length=7, end="") }}](https://github.com/TimeEternal/memora-harmony/commit/{{ commit.id }}))\
+{% endfor %}
+{% endfor %}
+"""
+footer = ""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+split_commits = false
+commit_preprocessors = [
+  { pattern = '\((\w+\s)?#([0-9]+)\)', replace = "([#${2}](https://github.com/TimeEternal/memora-harmony/issues/${2}))" },
+]
+commit_parsers = [
+  { message = "^feat\\(ui\\)", group = "<!-- 1 -->🎨 界面与体验" },
+  { message = "^feat\\(capture|inbox|share\\)", group = "<!-- 2 -->📸 收集与语音备注" },
+  { message = "^feat\\(ai|byok|ocr\\)", group = "<!-- 3 -->🤖 识图与自带Key" },
+  { message = "^feat\\(space|link|sync\\)", group = "<!-- 4 -->🗂️ 组织关系与同步" },
+  { message = "^feat\\(widget|reminder\\)", group = "<!-- 5 -->🔔 提醒与桌面卡片" },
+  { message = "^feat\\(auth\\)", group = "<!-- 6 -->🔐 鸿蒙账号与隐私" },
+  { message = "^feat", group = "<!-- 0 -->✨ 新增功能" },
+  { message = "^fix", group = "<!-- 7 -->🐛 问题修复" },
+  { message = "^perf", group = "<!-- 8 -->⚡ 性能优化" },
+  { message = "^refactor", group = "<!-- 9 -->♻️ 代码重构" },
+  { message = "^style", group = "<!-- 1 -->🎨 界面与体验" },
+  { message = "^docs", group = "<!-- 10 -->📝 文档更新" },
+  { message = "^ci", group = "<!-- 11 -->⚙️ 构建与发布" },
+  { message = "^chore\\(release\\)", skip = true },
+  { message = "^chore\\(deps.*\\)", skip = true },
+  { message = "^chore|^test", skip = true },
+  { message = "^Merge ", skip = true },
+  { message = ".*", group = "<!-- 12 -->🔧 其他变更" },
+]
+protect_breaking_commits = false
+filter_commits = false
+# Only treat real semantic version tags (v0.1.0, v1.0.0, ...) as release boundaries;
+# ignore the rolling `latest` tag.
+tag_pattern = "v[0-9].*"
+sort_commits = "newest"
+limit_commits = 30

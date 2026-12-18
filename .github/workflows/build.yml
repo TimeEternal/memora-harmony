@@ -1,0 +1,201 @@
+name: Build & Release Memora HarmonyOS
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+    paths-ignore:
+      - 'README.md'
+      - 'LICENSE'
+      - 'docs/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate cliff.toml & JSON5 config files
+        run: |
+          python3 -c "import tomllib; tomllib.load(open('cliff.toml', 'rb')); print('cliff.toml OK')"
+          python3 -c "import pathlib; assert pathlib.Path('build-profile.json5').exists(); assert pathlib.Path('AppScope/app.json5').exists(); print('OHOS config files present')"
+
+  build-ohos:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup HarmonyOS Command Line Tools
+        uses: ErBWs/setup-ohos@v2
+        with:
+          cache: true
+
+      - name: Configure OHOS SDK environment
+        run: |
+          SDK_HOME="${DEVECO_SDK_HOME:-${HOS_SDK_HOME:-}}"
+          if [ -z "$SDK_HOME" ]; then
+            SDK_HOME=$(find "$HOME" /opt -maxdepth 5 -type d -name "sdk" 2>/dev/null | grep -iE "ohos|command-line-tools|harmony" | head -n 1 || true)
+          fi
+          echo "DEVECO_SDK_HOME=$SDK_HOME" >> "$GITHUB_ENV"
+          echo "HOS_SDK_HOME=$SDK_HOME" >> "$GITHUB_ENV"
+          echo "Detected SDK_HOME=$SDK_HOME"
+
+      - name: Align SDK target & inject signing bundle
+        env:
+          OHOS_SIGNING_BUNDLE_B64: ${{ secrets.OHOS_SIGNING_BUNDLE_B64 }}
+        run: python3 scripts/ci_setup_ohos_signing.py
+
+      - name: Install OHPM dependencies & build Release APP / HAP
+        env:
+          HAS_OHOS_SIGNING: ${{ secrets.OHOS_SIGNING_BUNDLE_B64 != '' }}
+        run: |
+          ohpm install --all
+          mkdir -p dist
+          if [ "$HAS_OHOS_SIGNING" = "true" ]; then
+            hvigorw clean --no-daemon
+            hvigorw assembleApp --mode project -p product=default -p buildMode=release --no-daemon
+            hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
+            APP_FILE=$(find build/outputs/default -name "*-signed.app" 2>/dev/null | head -n 1 || true)
+            HAP_FILE=$(find entry/build/default/outputs/default -name "*-signed.hap" 2>/dev/null | head -n 1 || true)
+            [ -n "$APP_FILE" ] && cp "$APP_FILE" dist/Memora-harmonyos-release.app
+            [ -n "$HAP_FILE" ] && cp "$HAP_FILE" dist/Memora-harmonyos-release.hap
+            if [ ! -f dist/Memora-harmonyos-release.app ] && [ ! -f dist/Memora-harmonyos-release.hap ]; then
+              echo "ERROR: Expected signed HarmonyOS .app or .hap artifact!"
+              exit 1
+            fi
+            (cd dist && zip -9 Memora-harmonyos-release.zip Memora-harmonyos-release.*)
+            rm -f dist/Memora-harmonyos-release.app dist/Memora-harmonyos-release.hap
+          else
+            hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
+            HAP_FILE=$(find entry/build/default/outputs/default -name "*.hap" 2>/dev/null | head -n 1 || true)
+            if [ -z "$HAP_FILE" ]; then
+              echo "ERROR: No HarmonyOS .hap artifact produced!"
+              exit 1
+            fi
+            cp "$HAP_FILE" dist/Memora-harmonyos-unsigned.hap
+            (cd dist && zip -9 Memora-harmonyos-unsigned.zip Memora-harmonyos-unsigned.hap)
+            rm -f dist/Memora-harmonyos-unsigned.hap
+          fi
+          ls -lh dist/
+
+      - name: Upload HarmonyOS Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Memora-HarmonyOS
+          path: dist/Memora-harmonyos-*.zip
+          if-no-files-found: error
+
+  publish-release:
+    if: github.event_name != 'pull_request'
+    needs: [build-ohos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history for git-cliff)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate Changelog (Tagged Release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: cliff-tag
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --latest --strip header
+        env:
+          OUTPUT: cliff-notes.md
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate Changelog (Rolling Latest)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        id: cliff-latest
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --unreleased --strip header
+        env:
+          OUTPUT: cliff-notes.md
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Assemble Release Notes
+        run: |
+          {
+            echo "由 GitHub Actions 自动构建的 **拾忆 Memora 原生鸿蒙（HarmonyOS NEXT）** 安装包："
+            echo ""
+            echo "- **正式签名包**：解压 \`Memora-harmonyos-release.zip\`，内含已签名的 \`.app\`（上传华为 AGC 邀请测试/发布）与 \`.hap\`"
+            echo "- **未签名构建包（未配置签名 Secret 时）**：\`Memora-harmonyos-unsigned.zip\`，供 DevEco Studio 本地签名调试"
+            echo ""
+            echo "---"
+            echo ""
+            if [ -s cliff-notes.md ]; then
+              cat cliff-notes.md
+            else
+              echo "暂无新增变更记录。"
+            fi
+            echo ""
+            echo "---"
+            echo "触发提交：\`${{ github.sha }}\` · 分支/标签：\`${{ github.ref_name }}\`"
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Clean stale assets from "latest" Release
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            ASSETS=$(gh release view latest --repo "${{ github.repository }}" --json assets -q '.assets[].name')
+            for asset in $ASSETS; do
+              case "$asset" in
+                Memora-harmonyos-release.zip|Memora-harmonyos-unsigned.zip)
+                  ;;
+                *)
+                  echo "Deleting stale asset: $asset"
+                  gh release delete-asset latest "$asset" --repo "${{ github.repository }}" -y || true
+                  ;;
+              esac
+            done
+          fi
+
+      - name: Update Rolling "latest" Release (on main push / manual run)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Build (Memora HarmonyOS)
+          body_path: release-notes.md
+          files: release-assets/*
+          overwrite_files: true
+          make_latest: true
+
+      - name: Publish Versioned GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-notes.md
+          files: release-assets/*
+          make_latest: true

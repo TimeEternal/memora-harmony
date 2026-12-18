@@ -1,0 +1,25 @@
+# HarmonyOS / DevEco Studio
+.hvigor/
+.idea/
+.sign/
+oh_modules/
+entry/oh_modules/
+build/
+entry/build/
+dist/
+local.properties
+*.hap
+*.app
+*.hsp
+*.p12
+*.p7b
+*.cer
+*.csr
+
+# Secrets & local env
+.env
+.env.local
+
+# OS
+.DS_Store
+Thumbs.db
