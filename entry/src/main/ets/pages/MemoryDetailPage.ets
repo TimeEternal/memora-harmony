@@ -27,6 +27,7 @@ struct MemoryDetailPage {
   @State showOcrEvidence: boolean = false;
   @State showReminderPicker: boolean = false;
   @State showNavPickerSheet: boolean = false;
+  @State showDeleteConfirmSheet: boolean = false;
   @State mapAppOptions: NavAppOption[] = [];
   @State activeReminderLabel: string = '';
 
@@ -187,17 +188,15 @@ struct MemoryDetailPage {
       return;
     }
 
-    if (label.includes('归档') || label.includes('已办') || label.includes('已用完') || label.includes('已下单')) {
+    if (label.includes('完成') || label.includes('归档') || label.includes('已办') || label.includes('已用完') || label.includes('已下单')) {
       LocalMemoryRepository.getInstance().archiveMemory(this.card.memoryId);
-      promptAction.showToast({ message: '已归档，首页已为你腾出空间' });
+      promptAction.showToast({ message: '已标记完成并归档，仍可随时搜到' });
       router.back();
       return;
     }
 
     if (label.includes('删除')) {
-      LocalMemoryRepository.getInstance().archiveMemory(this.card.memoryId);
-      promptAction.showToast({ message: '已移除该记录' });
-      router.back();
+      this.showDeleteConfirmSheet = true;
       return;
     }
 
@@ -335,6 +334,59 @@ struct MemoryDetailPage {
   }
 
   @Builder
+  private DeleteConfirmSheetContent() {
+    Column({ space: 14 }) {
+      Column({ space: 4 }) {
+        Text('确定要删除这条记忆吗？')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(MemoraTheme.INK_PRIMARY)
+        Text('删除后将从首页和搜索结果中移除；如果只是已办结，建议用底部「标记完成」归档留底。')
+          .fontSize(12.5)
+          .fontColor(MemoraTheme.INK_SECONDARY)
+          .lineHeight(18)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+
+      Row({ space: 10 }) {
+        Button('取消')
+          .layoutWeight(1)
+          .height(44)
+          .fontSize(14.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(MemoraTheme.INK_PRIMARY)
+          .backgroundColor(MemoraTheme.BG_SUBTLE)
+          .borderRadius(MemoraTheme.RADIUS_PILL)
+          .onClick(() => {
+            this.showDeleteConfirmSheet = false;
+          })
+
+        Button('确认删除')
+          .layoutWeight(1)
+          .height(44)
+          .fontSize(14.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(MemoraTheme.INK_ON_DARK)
+          .backgroundColor(MemoraTheme.ACCENT_CORAL)
+          .borderRadius(MemoraTheme.RADIUS_PILL)
+          .onClick(() => {
+            if (this.card !== undefined) {
+              LocalMemoryRepository.getInstance().deleteMemory(this.card.memoryId);
+            }
+            this.showDeleteConfirmSheet = false;
+            promptAction.showToast({ message: '已删除该记忆' });
+            router.back();
+          })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    .backgroundColor(MemoraTheme.BG_CARD)
+  }
+
+  @Builder
   private ReminderSheetContent() {
     Column({ space: 12 }) {
       Text('什么时候提醒你？')
@@ -434,9 +486,9 @@ struct MemoryDetailPage {
                 .alignItems(HorizontalAlign.Center)
               }
 
-              // Top overlay: Back button + Space pill + Optional Frosted Push Banner
+              // Top overlay: Back button + Space pill + Subtle Delete pill + Optional Frosted Push Banner
               Column({ space: 10 }) {
-                Row() {
+                Row({ space: 8 }) {
                   Button('← 返回')
                     .height(34)
                     .fontSize(13)
@@ -454,6 +506,22 @@ struct MemoryDetailPage {
                     .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                     .backgroundColor(MemoraTheme.BG_OVERLAY_FROST)
                     .borderRadius(MemoraTheme.RADIUS_PILL)
+                  Button('删除')
+                    .height(32)
+                    .fontSize(12)
+                    .fontColor(MemoraTheme.ACCENT_CORAL)
+                    .backgroundColor(MemoraTheme.BG_OVERLAY_FROST)
+                    .borderRadius(MemoraTheme.RADIUS_PILL)
+                    .onClick(() => {
+                      this.showDeleteConfirmSheet = true;
+                    })
+                    .bindSheet($$this.showDeleteConfirmSheet, this.DeleteConfirmSheetContent(), {
+                      detents: [SheetSize.FIT_CONTENT],
+                      preferType: SheetType.BOTTOM,
+                      showClose: false,
+                      backgroundColor: MemoraTheme.BG_CARD,
+                      dragBar: true,
+                    })
                 }
                 .width('100%')
 
@@ -925,7 +993,7 @@ struct MemoryDetailPage {
           .border({ width: { top: 0.5 }, color: '#E9E5FF' })
         }
 
-        // Pinned Bottom Action Bar (Multi-App Navigation Sheet bound to Primary Button)
+        // Pinned Bottom Action Bar: ALWAYS Unified [Primary Action (去导航/复制码/设提醒)] + [标记完成]
         Row({ space: 12 }) {
           Button(this.card.primaryActionLabel)
             .layoutWeight(1)
@@ -946,7 +1014,7 @@ struct MemoryDetailPage {
               dragBar: true,
             })
 
-          Button(this.card.secondaryActionLabel)
+          Button('标记完成')
             .layoutWeight(1)
             .height(46)
             .fontSize(15)
@@ -956,7 +1024,7 @@ struct MemoryDetailPage {
             .border({ width: 1, color: MemoraTheme.BORDER_STRONG })
             .borderRadius(MemoraTheme.RADIUS_PILL)
             .onClick(() => {
-              this.executeRealAction(this.card!.secondaryActionLabel);
+              this.executeRealAction('标记完成');
             })
         }
         .width('100%')

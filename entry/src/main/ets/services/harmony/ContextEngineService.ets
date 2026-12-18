@@ -638,28 +638,78 @@ export class ContextEngineService {
   }
 
   /**
-   * Distinguish whether a spoken sentence is ASKING to recall a memory ("ask")
-   * or SAVING a new memory/motivation ("save").
+   * High-precision classifier distinguishing SAVE ("存记忆") vs ASK ("取/问记忆").
+   *
+   * Priority order:
+   * 1. Explicit SAVE imperatives ("帮我记", "记住", "存一下", "提醒我", "别忘了") -> 'save'
+   * 2. Explicit ASK imperatives ("帮我找", "查一下", "搜一下", "看看我存的") -> 'ask'
+   * 3. Concrete recorded values/plans (pickup codes, parking slots, "明天去吃...", "很好吃", "花了...") -> 'save'
+   * 4. Question words / recall patterns ("叫什么", "在哪", "多少钱", "有哪些", "快到期", "上次那家", "？") -> 'ask'
+   * 5. Default -> 'save'
    */
   static classifyVoiceIntent(sentence: string): 'ask' | 'save' {
     const q: string = sentence.trim().toLowerCase();
     if (q.length === 0) {
       return 'save';
     }
-    const askSignals: string[] = [
-      '？', '?', '在哪', '哪里', '叫什么', '什么', '多少', '几个', '有哪些',
-      '什么时候', '几点', '快到期', '找一下', '查一下', '帮我找', '帮我查',
-      '有没有', '是不是', '哪家', '怎么去', '车停', '取件码', '多少钱', '过保',
+
+    // 1. Explicit SAVE verbs always win
+    const explicitSaveVerbs: string[] = [
+      '帮我记', '记一下', '记住', '记下来', '存一下', '保存', '提醒我', '别忘了', '记得', '记个',
     ];
-    for (let i: number = 0; i < askSignals.length; i++) {
-      if (q.includes(askSignals[i])) {
-        // Guard against "停在B2-086" or "取件码是2-3-184" which are SAVE statements with concrete values
-        if ((q.includes('停在') || q.includes('车位是')) && !q.includes('在哪') && !q.includes('？') && !q.includes('?')) {
-          return 'save';
-        }
+    for (let i: number = 0; i < explicitSaveVerbs.length; i++) {
+      if (q.includes(explicitSaveVerbs[i])) {
+        return 'save';
+      }
+    }
+
+    // 2. Explicit ASK / lookup verbs always win
+    const explicitAskVerbs: string[] = [
+      '帮我找', '帮我查', '找一下', '查一下', '搜一下', '翻一下', '看看我', '找找', '查查', '搜搜',
+    ];
+    for (let i: number = 0; i < explicitAskVerbs.length; i++) {
+      if (q.includes(explicitAskVerbs[i])) {
         return 'ask';
       }
     }
+
+    // 3. Explicit question structures -> ASK
+    const explicitQuestions: string[] = [
+      '？', '?', '在哪', '哪里', '停哪', '叫什么', '是什么', '多少钱', '多少',
+      '几个', '有哪些', '什么时候', '几点', '哪家', '怎么去', '有没有', '是不是',
+      '快到期', '快过期', '到期了吗', '过保了吗',
+    ];
+    for (let i: number = 0; i < explicitQuestions.length; i++) {
+      if (q.includes(explicitQuestions[i])) {
+        return 'ask';
+      }
+    }
+
+    // 4. Past-recall phrases without concrete new facts -> ASK
+    const hasPastAnchor: boolean =
+      q.includes('上次') || q.includes('之前') || q.includes('上个月') || q.includes('去年') || q.includes('存的') || q.includes('收藏的');
+    const hasNewFactSignal: boolean =
+      /\b\d{1,3}-\d{1,3}-\d{2,5}\b/.test(q) ||
+      /[bf负][1-4层]?\s*[-—·]?\s*[a-z区]?\s*\d{2,4}/i.test(q) ||
+      q.includes('停在') ||
+      q.includes('很好吃') ||
+      q.includes('太好吃') ||
+      q.includes('明天去') ||
+      q.includes('后天去') ||
+      q.includes('周末去') ||
+      q.includes('周五去') ||
+      q.includes('想去') ||
+      q.includes('想吃');
+
+    if (hasPastAnchor && !hasNewFactSignal) {
+      return 'ask';
+    }
+
+    // Bare recall queries like "我车停哪", "取件码", "快递码" (without an actual code value!)
+    if ((q === '取件码' || q === '快递码' || q === '停车位' || q === '车位') && !hasNewFactSignal) {
+      return 'ask';
+    }
+
     return 'save';
   }
 

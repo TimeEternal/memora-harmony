@@ -88,8 +88,8 @@ export class LocalMemoryRepository {
           phoneNumber: '0571-87654321',
           implicitTags: ['烤肉', '聚餐', '家庭聚餐', '西湖'],
         },
-        primaryActionLabel: '导航去这里',
-        secondaryActionLabel: '一键预约',
+        primaryActionLabel: '去导航',
+        secondaryActionLabel: '标记完成',
         syncVersion: 10,
         updatedAtLabel: '昨天',
       },
@@ -133,8 +133,8 @@ export class LocalMemoryRepository {
           pickupOrVoucherCode: '8842-9910',
           phoneNumber: '0571-88881234',
         },
-        primaryActionLabel: '一键预约',
-        secondaryActionLabel: '复制券码',
+        primaryActionLabel: '复制码',
+        secondaryActionLabel: '标记完成',
         syncVersion: 11,
         updatedAtLabel: '今天',
       },
@@ -167,8 +167,8 @@ export class LocalMemoryRepository {
           geofenceRadiusMeters: 500,
           geofenceEnabled: true,
         },
-        primaryActionLabel: '导航去门店',
-        secondaryActionLabel: '标记已下单',
+        primaryActionLabel: '去导航',
+        secondaryActionLabel: '标记完成',
         syncVersion: 12,
         updatedAtLabel: '周三',
       },
@@ -201,8 +201,8 @@ export class LocalMemoryRepository {
           geofenceRadiusMeters: 300,
           geofenceEnabled: false,
         },
-        primaryActionLabel: '调整提醒',
-        secondaryActionLabel: '标记已办',
+        primaryActionLabel: '设提醒',
+        secondaryActionLabel: '标记完成',
         syncVersion: 13,
         updatedAtLabel: '周四',
       },
@@ -236,8 +236,8 @@ export class LocalMemoryRepository {
         aiFields: {
           pickupOrVoucherCode: '2-3-184',
         },
-        primaryActionLabel: '复制取件码',
-        secondaryActionLabel: '已取并归档',
+        primaryActionLabel: '复制码',
+        secondaryActionLabel: '标记完成',
         syncVersion: 14,
         updatedAtLabel: '2小时前',
       },
@@ -260,8 +260,8 @@ export class LocalMemoryRepository {
         userNote: '办宽带临时核验用，禁止上传云端',
         localImageUri: '',
         ocrText: '居民身份证正面（敏感图仅留本机加密存储）',
-        primaryActionLabel: '查看原图',
-        secondaryActionLabel: '彻底删除',
+        primaryActionLabel: '复制摘要',
+        secondaryActionLabel: '标记完成',
         syncVersion: 15,
         updatedAtLabel: '周一',
       },
@@ -622,8 +622,8 @@ export class LocalMemoryRepository {
         amountPaid: draft.extractedAmount,
         modelSource: draft.sourceBadge,
       },
-      primaryActionLabel: localOnly ? '查看原图' : draft.primaryActionLabel,
-      secondaryActionLabel: localOnly ? '彻底删除' : draft.secondaryActionLabel,
+      primaryActionLabel: localOnly ? '复制摘要' : (finalLocation !== undefined ? '去导航' : (draft.extractedCode !== undefined ? '复制码' : '设提醒')),
+      secondaryActionLabel: '标记完成',
       syncVersion: Date.now(),
       updatedAtLabel: '刚刚',
     };
@@ -715,6 +715,13 @@ export class LocalMemoryRepository {
     const target: MemoryCard | undefined = this.getMemoryById(memoryId);
     if (target !== undefined) {
       target.lifecycle = 'archived';
+    }
+  }
+
+  deleteMemory(memoryId: string): void {
+    const target: MemoryCard | undefined = this.getMemoryById(memoryId);
+    if (target !== undefined) {
+      target.lifecycle = 'deleted';
     }
   }
 }

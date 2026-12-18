@@ -108,6 +108,10 @@ struct Index {
   @State showRecallSheet: boolean = false;
   @State recallResult: SmartSearchAnswer | null = null;
   @State recallQueryText: string = '';
+  @State lastOrbSavedId: string = '';
+  @State lastOrbSavedTitle: string = '';
+  @State lastOrbSavedText: string = '';
+  @State showOrbSwitchBanner: boolean = false;
 
   // Dedicated Focused Sheets for Spaces Hub (Zero inline form clutter!)
   @State showCreateJoinSheet: boolean = false;
@@ -134,6 +138,7 @@ struct Index {
   private waveTimerId: number = -1;
   private aiDebounceTimerId: number = -1;
   private globalOrbFallbackTimerId: number = -1;
+  private orbSwitchBannerTimerId: number = -1;
   private globalOrbCommitted: boolean = false;
   private voicePrefixBeforeHold: string = '';
   private aiRequestSeq: number = 0;
@@ -157,6 +162,10 @@ struct Index {
     if (this.globalOrbFallbackTimerId !== -1) {
       clearTimeout(this.globalOrbFallbackTimerId);
       this.globalOrbFallbackTimerId = -1;
+    }
+    if (this.orbSwitchBannerTimerId !== -1) {
+      clearTimeout(this.orbSwitchBannerTimerId);
+      this.orbSwitchBannerTimerId = -1;
     }
     NativeKitsService.shutdownVoiceEngine();
   }
@@ -467,14 +476,17 @@ struct Index {
     }, 1200);
   }
 
-  private async executeGlobalOrbIntent(spokenText: string): Promise<void> {
-    if (this.globalOrbCommitted || this.isGlobalOrbProcessing) {
+  private async executeGlobalOrbIntent(
+    spokenText: string,
+    forcedIntent?: 'ask' | 'save'
+  ): Promise<void> {
+    if (forcedIntent === undefined && (this.globalOrbCommitted || this.isGlobalOrbProcessing)) {
       return;
     }
     this.globalOrbCommitted = true;
     this.clearGlobalOrbFallbackTimer();
     this.isGlobalOrbProcessing = true;
-    const intent: 'ask' | 'save' = ContextEngineService.classifyVoiceIntent(spokenText);
+    const intent: 'ask' | 'save' = forcedIntent ?? ContextEngineService.classifyVoiceIntent(spokenText);
     this.globalOrbIntent = intent;
     const repo: LocalMemoryRepository = LocalMemoryRepository.getInstance();
 
@@ -555,6 +567,19 @@ struct Index {
     this.showGlobalVoiceOrb = false;
     this.activeBottomTab = 'home';
     this.refreshFeed();
+
+    // Show 5-second one-tap "Actually I wanted to ASK" switch banner so misclassifications are zero-friction
+    this.lastOrbSavedId = savedCard.memoryId;
+    this.lastOrbSavedTitle = savedCard.title;
+    this.lastOrbSavedText = spokenText;
+    this.showOrbSwitchBanner = true;
+    if (this.orbSwitchBannerTimerId !== -1) {
+      clearTimeout(this.orbSwitchBannerTimerId);
+    }
+    this.orbSwitchBannerTimerId = setTimeout(() => {
+      this.showOrbSwitchBanner = false;
+      this.orbSwitchBannerTimerId = -1;
+    }, 5500);
 
     promptAction.showToast({
       message: `已记住《${savedCard.title}》，AI 正在配图与查地址…`,
@@ -2867,6 +2892,18 @@ struct Index {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
+              Text('其实是想存 ›')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(MemoraTheme.INK_PRIMARY)
+                .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                .borderRadius(MemoraTheme.RADIUS_PILL)
+                .backgroundColor(MemoraTheme.BG_SUBTLE)
+                .onClick(() => {
+                  const textToSave: string = this.recallQueryText;
+                  this.showRecallSheet = false;
+                  this.executeGlobalOrbIntent(textToSave, 'save');
+                })
             }
             .width('100%')
 
@@ -3191,6 +3228,40 @@ struct Index {
       }
       .width('100%')
       .height('100%')
+
+      // 1-Tap SAVE -> ASK Safety Net Pill (appears for 5.5s after Siri Orb saves)
+      if (this.showOrbSwitchBanner && !this.showGlobalVoiceOrb) {
+        Row({ space: 10 }) {
+          Text(`已存《${this.lastOrbSavedTitle}》`)
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(MemoraTheme.INK_ON_DARK)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          Text('其实是想找？去搜索 ›')
+            .fontSize(12)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#5EEAD4')
+            .onClick(() => {
+              const savedId: string = this.lastOrbSavedId;
+              const qText: string = this.lastOrbSavedText;
+              this.showOrbSwitchBanner = false;
+              if (this.orbSwitchBannerTimerId !== -1) {
+                clearTimeout(this.orbSwitchBannerTimerId);
+                this.orbSwitchBannerTimerId = -1;
+              }
+              LocalMemoryRepository.getInstance().deleteMemory(savedId);
+              this.refreshFeed();
+              this.executeGlobalOrbIntent(qText, 'ask');
+            })
+        }
+        .width('92%')
+        .padding({ left: 16, right: 16, top: 11, bottom: 11 })
+        .margin({ bottom: 72 })
+        .borderRadius(MemoraTheme.RADIUS_PILL)
+        .backgroundColor('#E616171E')
+      }
 
       // Floating Siri-Style Global Voice Capsule Overlay (Appears while long-pressing the Orb!)
       if (this.showGlobalVoiceOrb) {
