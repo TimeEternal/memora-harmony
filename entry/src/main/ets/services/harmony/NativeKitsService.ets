@@ -27,6 +27,14 @@ export interface ResolvedAddress {
   fullAddress: string;
 }
 
+export interface ForwardGeocodedPlace {
+  placeName: string;
+  businessDistrict: string;
+  fullAddress: string;
+  latitude: number;
+  longitude: number;
+}
+
 export interface PickedPhotoResult {
   sandboxPath: string;
   fileUri: string;
@@ -467,6 +475,16 @@ export class NativeKitsService {
       NativeKitsService.isAsrActive = true;
 
       let latestResult: string = '';
+      let hasEmittedFinal: boolean = false;
+
+      const emitFinalOnce = (txt: string): void => {
+        if (hasEmittedFinal) {
+          return;
+        }
+        hasEmittedFinal = true;
+        NativeKitsService.isAsrActive = false;
+        onFinalText(txt);
+      };
 
       const listener: speechRecognizer.RecognitionListener = {
         onStart(_sessionId: string, _eventMessage: string): void {},
@@ -478,19 +496,18 @@ export class NativeKitsService {
             onPartialText(txt);
           }
           if (result.isLast) {
-            NativeKitsService.isAsrActive = false;
-            onFinalText(latestResult);
+            emitFinalOnce(latestResult);
           }
         },
         onComplete(_sessionId: string, _eventMessage: string): void {
-          NativeKitsService.isAsrActive = false;
-          onFinalText(latestResult);
+          emitFinalOnce(latestResult);
         },
         onError(_sessionId: string, errorCode: number, errorMessage: string): void {
           NativeKitsService.isAsrActive = false;
           if (latestResult.length > 0) {
-            onFinalText(latestResult);
-          } else {
+            emitFinalOnce(latestResult);
+          } else if (!hasEmittedFinal) {
+            hasEmittedFinal = true;
             onError(`语音识别失败 (${errorCode}): ${errorMessage}`);
           }
         },
@@ -847,6 +864,109 @@ export class NativeKitsService {
       longitude: lng,
       resolvedAddress,
     };
+  }
+
+  /**
+   * 8B. Forward-geocode a named place (e.g. "杭州市 海底捞") into real coordinates & address
+   *     so future plans never inherit the user's home/office GPS.
+   */
+  static async forwardGeocodePlace(
+    placeName: string,
+    cityHint: string = ''
+  ): Promise<ForwardGeocodedPlace | null> {
+    const cleanPlace: string = placeName.trim();
+    if (cleanPlace.length < 2) {
+      return null;
+    }
+    try {
+      if (!geoLocationManager.isGeocoderAvailable()) {
+        return null;
+      }
+      const queryText: string =
+        cityHint.length > 0 && !cleanPlace.includes(cityHint)
+          ? `${cityHint} ${cleanPlace}`
+          : cleanPlace;
+      const req: geoLocationManager.GeoCodeRequest = {
+        description: queryText,
+        locale: 'zh',
+        maxItems: 1,
+      };
+      const results: Array<geoLocationManager.GeoAddress> =
+        await geoLocationManager.getAddressesFromLocationName(req);
+      if (results.length === 0) {
+        return null;
+      }
+      const addr: geoLocationManager.GeoAddress = results[0];
+      if (addr.latitude === undefined || addr.longitude === undefined) {
+        return null;
+      }
+      const district: string =
+        NativeKitsService.sanitizeGeoField(addr.subLocality) ||
+        NativeKitsService.sanitizeGeoField(addr.locality) ||
+        cityHint ||
+        '已定位门店';
+      const desc: string =
+        addr.descriptions !== undefined && addr.descriptions.length > 0
+          ? NativeKitsService.sanitizeGeoField(addr.descriptions[0]).replace(/^中国/, '')
+          : cleanPlace;
+      return {
+        placeName: cleanPlace,
+        businessDistrict: district,
+        fullAddress: desc.length > 0 ? desc : cleanPlace,
+        latitude: addr.latitude,
+        longitude: addr.longitude,
+      };
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  /**
+   * 8C. Download a remote AI cover image directly into app sandbox via NetworkKit
+   *     so HarmonyOS Image() renders 100% reliably offline & online without remote loader quirks.
+   */
+  static async downloadImageToSandbox(
+    context: common.UIAbilityContext,
+    imageUrl: string
+  ): Promise<string> {
+    if (!imageUrl.startsWith('https://')) {
+      return '';
+    }
+    const req = http.createHttp();
+    try {
+      const resp = await req.request(imageUrl, {
+        method: http.RequestMethod.GET,
+        expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        connectTimeout: 8000,
+        readTimeout: 12000,
+      });
+      if (resp.responseCode < 200 || resp.responseCode >= 300) {
+        return '';
+      }
+      const buf: ArrayBuffer = resp.result as ArrayBuffer;
+      if (buf === undefined || buf.byteLength < 1024) {
+        return '';
+      }
+      const dirPath: string = `${context.filesDir}/memories`;
+      if (!fileIo.accessSync(dirPath)) {
+        fileIo.mkdirSync(dirPath, true);
+      }
+      const destPath: string = `${dirPath}/web_${Date.now()}_${Math.floor(Math.random() * 999)}.jpg`;
+      const destFile: fileIo.File = fileIo.openSync(
+        destPath,
+        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
+      );
+      try {
+        fileIo.writeSync(destFile.fd, buf);
+      } finally {
+        fileIo.closeSync(destFile);
+      }
+      return `file://${destPath}`;
+    } catch (_err) {
+      return '';
+    } finally {
+      req.destroy();
+    }
   }
 
   /**

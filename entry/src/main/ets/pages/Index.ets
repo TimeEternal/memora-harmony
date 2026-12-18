@@ -22,6 +22,7 @@ import {
   SmartSearchAnswer,
 } from '../services/harmony/ContextEngineService';
 import {
+  ForwardGeocodedPlace,
   GpsSnapshot,
   NativeKitsService,
   PhotoExifLocation,
@@ -132,6 +133,8 @@ struct Index {
   private smsTimerId: number = -1;
   private waveTimerId: number = -1;
   private aiDebounceTimerId: number = -1;
+  private globalOrbFallbackTimerId: number = -1;
+  private globalOrbCommitted: boolean = false;
   private voicePrefixBeforeHold: string = '';
   private aiRequestSeq: number = 0;
 
@@ -150,6 +153,10 @@ struct Index {
     if (this.aiDebounceTimerId !== -1) {
       clearTimeout(this.aiDebounceTimerId);
       this.aiDebounceTimerId = -1;
+    }
+    if (this.globalOrbFallbackTimerId !== -1) {
+      clearTimeout(this.globalOrbFallbackTimerId);
+      this.globalOrbFallbackTimerId = -1;
     }
     NativeKitsService.shutdownVoiceEngine();
   }
@@ -373,14 +380,23 @@ struct Index {
     });
   }
 
+  private clearGlobalOrbFallbackTimer(): void {
+    if (this.globalOrbFallbackTimerId !== -1) {
+      clearTimeout(this.globalOrbFallbackTimerId);
+      this.globalOrbFallbackTimerId = -1;
+    }
+  }
+
   /**
    * Global Siri Orb Long-Press: directly listen without opening any form,
-   * auto-classify ASK vs SAVE in real time, and route on release!
+   * auto-classify ASK vs SAVE in real time, and commit EXACTLY ONCE on final ASR result!
    */
   private async startGlobalOrbVoice(): Promise<void> {
     if (this.isGlobalOrbListening || this.isGlobalOrbProcessing) {
       return;
     }
+    this.clearGlobalOrbFallbackTimer();
+    this.globalOrbCommitted = false;
     this.showCaptureSheet = false;
     this.showGlobalVoiceOrb = true;
     this.isGlobalOrbListening = true;
@@ -392,18 +408,20 @@ struct Index {
     const started: boolean = await NativeKitsService.startPressHoldVoice(
       this.getAbilityContext(),
       (partial: string) => {
-        this.globalOrbText = partial;
-        this.globalOrbIntent = ContextEngineService.classifyVoiceIntent(partial);
+        if (!this.globalOrbCommitted) {
+          this.globalOrbText = partial;
+          this.globalOrbIntent = ContextEngineService.classifyVoiceIntent(partial);
+        }
       },
       (finalText: string) => {
         this.isGlobalOrbListening = false;
         this.stopWaveAnimation();
-        if (finalText.trim().length > 0) {
-          this.globalOrbText = finalText.trim();
-          this.executeGlobalOrbIntent(finalText.trim());
-        } else if (this.globalOrbText.trim().length > 0) {
-          this.executeGlobalOrbIntent(this.globalOrbText.trim());
-        } else {
+        this.clearGlobalOrbFallbackTimer();
+        const chosen: string = finalText.trim().length > 0 ? finalText.trim() : this.globalOrbText.trim();
+        if (chosen.length > 0) {
+          this.globalOrbText = chosen;
+          this.executeGlobalOrbIntent(chosen);
+        } else if (!this.globalOrbCommitted) {
           this.showGlobalVoiceOrb = false;
           promptAction.showToast({ message: '未听到内容，长按光球可直接说话' });
         }
@@ -411,8 +429,11 @@ struct Index {
       (errMsg: string) => {
         this.isGlobalOrbListening = false;
         this.stopWaveAnimation();
-        this.showGlobalVoiceOrb = false;
-        promptAction.showToast({ message: errMsg });
+        this.clearGlobalOrbFallbackTimer();
+        if (!this.globalOrbCommitted) {
+          this.showGlobalVoiceOrb = false;
+          promptAction.showToast({ message: errMsg });
+        }
       }
     );
 
@@ -430,24 +451,34 @@ struct Index {
     NativeKitsService.finishPressHoldVoice();
     this.isGlobalOrbListening = false;
     this.stopWaveAnimation();
-    // If onResult already captured partial text and onFinal hasn't fired immediately, process cleanly
-    const spoken: string = this.globalOrbText.trim();
-    if (spoken.length > 0 && !this.isGlobalOrbProcessing) {
-      this.executeGlobalOrbIntent(spoken);
-    }
+    // Wait for CoreSpeechKit's final complete sentence via onFinalText (NEVER commit truncated partials!).
+    // Safety fallback fires ONLY if onFinalText fails to arrive within 1200ms.
+    this.clearGlobalOrbFallbackTimer();
+    this.globalOrbFallbackTimerId = setTimeout(() => {
+      this.globalOrbFallbackTimerId = -1;
+      if (!this.globalOrbCommitted) {
+        const spoken: string = this.globalOrbText.trim();
+        if (spoken.length > 0) {
+          this.executeGlobalOrbIntent(spoken);
+        } else {
+          this.showGlobalVoiceOrb = false;
+        }
+      }
+    }, 1200);
   }
 
   private async executeGlobalOrbIntent(spokenText: string): Promise<void> {
-    if (this.isGlobalOrbProcessing) {
+    if (this.globalOrbCommitted || this.isGlobalOrbProcessing) {
       return;
     }
+    this.globalOrbCommitted = true;
+    this.clearGlobalOrbFallbackTimer();
     this.isGlobalOrbProcessing = true;
     const intent: 'ask' | 'save' = ContextEngineService.classifyVoiceIntent(spokenText);
     this.globalOrbIntent = intent;
     const repo: LocalMemoryRepository = LocalMemoryRepository.getInstance();
 
     if (intent === 'ask') {
-      // ASK MODE: Score & Rank matching memories
       const ans: SmartSearchAnswer | null = ContextEngineService.smartSearchMemories(
         spokenText,
         repo.getMemories()
@@ -465,14 +496,12 @@ struct Index {
       }
 
       if (ans.isHighConfidence) {
-        // High confidence: Jump directly into #1 memory with floating mini-dock for #2, #3...
         const topCard: MemoryCard = ans.candidates[0].card;
         const peerIds: string[] = ans.candidates
           .slice(1, 5)
           .map((c: ScoredRecallCandidate) => c.card.memoryId);
         this.openDetail(topCard, null, spokenText, peerIds);
       } else {
-        // Ambiguous / multiple matches: Show Top-1 Hero + Ranked Small Cards Recall Sheet
         this.recallQueryText = spokenText;
         this.recallResult = ans;
         this.showRecallSheet = true;
@@ -480,10 +509,18 @@ struct Index {
       return;
     }
 
-    // SAVE MODE: 0ms Optimistic Instant Save -> Card appears immediately on Home Feed,
-    // then background AWS AI (~2s) seamlessly enriches motivation title + real web cover photo in-place!
-    const currentLoc: LocationContext | undefined =
-      this.lastGps !== null
+    // SAVE MODE: Only attach user's current GPS for RIGHT-HERE moments (parking / "刚才" / "这里").
+    // Future plans like "明天去吃海底捞" must NOT steal home/office GPS — instead we forward-geocode the real place!
+    const isRightHereMoment: boolean =
+      spokenText.includes('停车') ||
+      spokenText.includes('车位') ||
+      spokenText.includes('车库') ||
+      spokenText.includes('这里') ||
+      spokenText.includes('这家') ||
+      spokenText.includes('刚才');
+
+    const rightHereLoc: LocationContext | undefined =
+      isRightHereMoment && this.lastGps !== null
         ? {
             locationName: this.lastGps.resolvedAddress?.placeName ?? this.currentGpsLabel,
             businessDistrict: this.lastGps.resolvedAddress?.businessDistrict ?? this.currentDistrict,
@@ -500,7 +537,7 @@ struct Index {
     const initialDraft: AiCaptureDraft = ContextEngineService.inferCaptureDraft(
       '',
       spokenText,
-      currentLoc
+      rightHereLoc
     );
 
     const savedCard: MemoryCard = repo.addCapturedMemory(
@@ -509,7 +546,7 @@ struct Index {
       false,
       '',
       '',
-      currentLoc,
+      rightHereLoc,
       initialDraft.spaceId,
       initialDraft
     );
@@ -520,10 +557,10 @@ struct Index {
     this.refreshFeed();
 
     promptAction.showToast({
-      message: `已记住《${savedCard.title}》，AI 正在后台配图与提炼动机…`,
+      message: `已记住《${savedCard.title}》，AI 正在配图与查地址…`,
     });
 
-    // Background live enrichment (non-blocking!)
+    // Background live enrichment: AI motivation + download cover photo into local sandbox + forward-geocode real place!
     const recentList: MemoryCard[] = repo
       .getActiveMemories()
       .filter((m: MemoryCard) => m.memoryId !== savedCard.memoryId)
@@ -550,15 +587,74 @@ struct Index {
         this.currentDistrict,
         recentHints
       )
-      .then((motiveResp: MotivationEnrichResponse) => {
+      .then(async (motiveResp: MotivationEnrichResponse) => {
         const enrichedDraft: AiCaptureDraft = ContextEngineService.mergeMotivationEnrichIntoDraft(
           initialDraft,
           motiveResp,
           recentList
         );
-        repo.applyAsyncAiEnrichment(savedCard.memoryId, enrichedDraft);
+
+        // 1. Download cover image to local sandbox so Image() ALWAYS displays reliably!
+        let localCoverUri: string = '';
+        if (enrichedDraft.remoteCoverImageUrl !== undefined && enrichedDraft.remoteCoverImageUrl.length > 0) {
+          localCoverUri = await NativeKitsService.downloadImageToSandbox(
+            this.getAbilityContext(),
+            enrichedDraft.remoteCoverImageUrl
+          );
+        }
+
+        // 2. Forward-geocode the real restaurant/place name if not a right-here moment
+        let resolvedPlaceLoc: LocationContext | undefined = rightHereLoc;
+        if (
+          !isRightHereMoment &&
+          enrichedDraft.inferredLocationName !== undefined &&
+          enrichedDraft.inferredLocationName.length >= 2
+        ) {
+          const geo: ForwardGeocodedPlace | null = await NativeKitsService.forwardGeocodePlace(
+            enrichedDraft.inferredLocationName,
+            this.currentDistrict
+          );
+          if (geo !== null) {
+            const dist: number | undefined =
+              this.lastGps !== null
+                ? NativeKitsService.computeDistanceMeters(
+                    this.lastGps.latitude,
+                    this.lastGps.longitude,
+                    geo.latitude,
+                    geo.longitude
+                  )
+                : undefined;
+            resolvedPlaceLoc = {
+              locationName: geo.placeName,
+              businessDistrict: geo.businessDistrict,
+              fullAddress: geo.fullAddress,
+              latitude: geo.latitude,
+              longitude: geo.longitude,
+              source: 'inferred',
+              geofenceRadiusMeters: 500,
+              geofenceEnabled: true,
+              distanceMeters: dist,
+            };
+          } else {
+            resolvedPlaceLoc = {
+              locationName: enrichedDraft.inferredLocationName,
+              businessDistrict: '目标地点',
+              source: 'inferred',
+              geofenceRadiusMeters: 500,
+              geofenceEnabled: true,
+            };
+          }
+        }
+
+        repo.applyAsyncAiEnrichment(
+          savedCard.memoryId,
+          enrichedDraft,
+          localCoverUri,
+          resolvedPlaceLoc
+        );
         this.refreshFeed();
-        if (enrichedDraft.remoteCoverImageUrl !== undefined) {
+
+        if (localCoverUri.length > 0 || enrichedDraft.remoteCoverImageUrl !== undefined) {
           promptAction.showToast({
             message: `已为《${enrichedDraft.suggestedTitle}》配好实拍图`,
           });
@@ -569,7 +665,7 @@ struct Index {
         }
       })
       .catch(() => {
-        // Already saved cleanly on device; silent graceful fallback
+        // Already saved cleanly on device
       });
   }
 
@@ -701,6 +797,21 @@ struct Index {
             .catch(() => null);
           if (extracted !== null) {
             merged = ContextEngineService.mergeCloudAiIntoDraft(merged, extracted);
+          }
+        }
+
+        // Download AI web cover into local sandbox so Image() preview & saved card display 100% reliably
+        if (
+          this.capturedFileUri.length === 0 &&
+          merged.remoteCoverImageUrl !== undefined &&
+          merged.remoteCoverImageUrl.length > 0
+        ) {
+          const downloaded: string = await NativeKitsService.downloadImageToSandbox(
+            this.getAbilityContext(),
+            merged.remoteCoverImageUrl
+          );
+          if (downloaded.length > 0 && seq === this.aiRequestSeq && this.showCaptureSheet) {
+            this.capturedFileUri = downloaded;
           }
         }
 

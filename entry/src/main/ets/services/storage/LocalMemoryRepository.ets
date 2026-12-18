@@ -631,7 +631,12 @@ export class LocalMemoryRepository {
     return newCard;
   }
 
-  applyAsyncAiEnrichment(memoryId: string, draft: AiCaptureDraft): boolean {
+  applyAsyncAiEnrichment(
+    memoryId: string,
+    draft: AiCaptureDraft,
+    downloadedLocalUri: string = '',
+    resolvedLocation?: LocationContext
+  ): boolean {
     const target: MemoryCard | undefined = this.getMemoryById(memoryId);
     if (target === undefined) {
       return false;
@@ -646,15 +651,30 @@ export class LocalMemoryRepository {
     if (draft.urgencyBadge !== undefined && draft.urgencyBadge.length > 0) {
       target.urgencyBadge = draft.urgencyBadge;
     }
-    if (draft.remoteCoverImageUrl !== undefined && draft.remoteCoverImageUrl.length > 0 && target.localImageUri.length === 0) {
+    if (downloadedLocalUri.length > 0 && target.localImageUri.length === 0) {
+      target.localImageUri = downloadedLocalUri;
+      target.imageSourceLabel = draft.imageSourceLabel ?? 'AI 联网配图';
+      target.heroHeight = 176;
+    } else if (
+      draft.remoteCoverImageUrl !== undefined &&
+      draft.remoteCoverImageUrl.length > 0 &&
+      target.localImageUri.length === 0
+    ) {
       target.remoteImageUrl = draft.remoteCoverImageUrl;
       target.imageSourceLabel = draft.imageSourceLabel ?? 'AI 联网配图';
       target.heroHeight = 176;
     }
-    if (draft.inferredLocationName !== undefined && draft.inferredLocationName.length > 0) {
-      if (target.location !== undefined) {
-        target.location.locationName = draft.inferredLocationName;
-      }
+    if (resolvedLocation !== undefined) {
+      target.location = resolvedLocation;
+      target.heroSubline = resolvedLocation.locationName;
+    } else if (draft.inferredLocationName !== undefined && draft.inferredLocationName.length > 0) {
+      target.location = {
+        locationName: draft.inferredLocationName,
+        businessDistrict: draft.inferredDistrict ?? '目标地点',
+        source: 'inferred',
+        geofenceRadiusMeters: 500,
+        geofenceEnabled: true,
+      };
       target.heroSubline = draft.inferredLocationName;
     }
     if (draft.matchedRecentMemoryId !== undefined && draft.matchedRecentMemoryId.length > 0) {
