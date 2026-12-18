@@ -548,6 +548,57 @@ export class NativeKitsService {
   }
 
   /**
+   * 2B. Compress a local non-sensitive photo to <= 640px JPEG Base64 (~30-65KB) for fast multimodal VL analysis.
+   */
+  static async encodeCompressedPhotoBase64(localFilePath: string): Promise<string> {
+    let file: fileIo.File | undefined = undefined;
+    let imageSource: image.ImageSource | undefined = undefined;
+    let pixelMap: image.PixelMap | undefined = undefined;
+    let packer: image.ImagePacker | undefined = undefined;
+    try {
+      file = fileIo.openSync(localFilePath, fileIo.OpenMode.READ_ONLY);
+      imageSource = image.createImageSource(file.fd);
+      const info: image.ImageInfo = await imageSource.getImageInfo();
+      const origW: number = info.size.width > 0 ? info.size.width : 640;
+      const origH: number = info.size.height > 0 ? info.size.height : 640;
+      const maxDim: number = Math.max(origW, origH);
+      const scale: number = maxDim > 640 ? 640 / maxDim : 1;
+      const targetW: number = Math.max(64, Math.round(origW * scale));
+      const targetH: number = Math.max(64, Math.round(origH * scale));
+
+      pixelMap = await imageSource.createPixelMap({
+        desiredSize: { width: targetW, height: targetH },
+      });
+      packer = image.createImagePacker();
+      const packOpts: image.PackingOption = {
+        format: 'image/jpeg',
+        quality: 68,
+      };
+      const jpegBuf: ArrayBuffer = await packer.packToData(pixelMap, packOpts);
+      if (jpegBuf.byteLength < 512 || jpegBuf.byteLength > 1500000) {
+        return '';
+      }
+      const helper: util.Base64Helper = new util.Base64Helper();
+      return helper.encodeToStringSync(new Uint8Array(jpegBuf));
+    } catch (_err) {
+      return '';
+    } finally {
+      if (packer !== undefined) {
+        packer.release();
+      }
+      if (pixelMap !== undefined) {
+        pixelMap.release();
+      }
+      if (imageSource !== undefined) {
+        imageSource.release();
+      }
+      if (file !== undefined) {
+        fileIo.closeSync(file);
+      }
+    }
+  }
+
+  /**
    * 3. Siri-style Press-and-Hold Real Microphone ASR via @kit.CoreSpeechKit (recognitionMode: 0).
    */
   static async startPressHoldVoice(

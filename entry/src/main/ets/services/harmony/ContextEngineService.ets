@@ -6,7 +6,7 @@ import {
   MemoryCategory,
   VoiceParsePreview,
 } from '../../model/MemoraModels';
-import { MotivationEnrichResponse } from '../ai/ByokAiService';
+import { MotivationEnrichResponse, PhotoVisionResponse } from '../ai/ByokAiService';
 
 export interface AiCaptureDraft {
   scenarioLabel: string;       // e.g. "停车找车 · 临时卡片"
@@ -651,6 +651,61 @@ export class ContextEngineService {
       remoteCoverImageUrl: remoteCover,
       imageSourceLabel: imgSource,
       sourceBadge: resp.model.startsWith('openrouter-free') ? 'AI 动机理解 + 配图' : '智能动机理解',
+    };
+  }
+
+  /**
+   * Merge True Multimodal Photo Vision result (Qwen3.8-Flash-Next / Zhipu glm-4v-flash) into Capture Draft.
+   */
+  static mergePhotoVisionIntoDraft(
+    base: AiCaptureDraft,
+    vision: PhotoVisionResponse
+  ): AiCaptureDraft {
+    const cat: MemoryCategory =
+      vision.category === 'dining' ||
+      vision.category === 'parking' ||
+      vision.category === 'pickup' ||
+      vision.category === 'ticket' ||
+      vision.category === 'order' ||
+      vision.category === 'medical' ||
+      vision.category === 'travel' ||
+      vision.category === 'recipe' ||
+      vision.category === 'notice' ||
+      vision.category === 'reference' ||
+      vision.category === 'coupon'
+        ? vision.category
+        : base.category;
+
+    const providerLabel: string = vision.model.startsWith('modelscope:')
+      ? 'AI 已看懂画面 (Qwen3.8)'
+      : (vision.model.startsWith('zhipu:') ? 'AI 已看懂画面 (GLM-4V)' : 'AI 已看懂画面');
+
+    return {
+      scenarioLabel: `${vision.motivationTag} · 视觉理解`,
+      motivationTag: vision.motivationTag,
+      suggestedTitle: vision.title.length > 0 ? vision.title : base.suggestedTitle,
+      suggestedNote:
+        vision.motivationSummary.length > 0 ? vision.motivationSummary : base.suggestedNote,
+      category: cat,
+      spaceId: cat === 'dining' ? 'space_dining' : (cat === 'reference' ? 'space_home' : base.spaceId),
+      spaceName: cat === 'dining' ? '周末聚餐' : (cat === 'reference' ? '新家装修' : base.spaceName),
+      isTemporary: cat === 'parking' || cat === 'pickup' || base.isTemporary,
+      urgencyBadge:
+        vision.suggestedRemindHint !== null && vision.suggestedRemindHint.length > 0
+          ? vision.suggestedRemindHint.slice(0, 10)
+          : base.urgencyBadge,
+      primaryActionLabel: cat === 'pickup' ? '复制码' : '去导航',
+      secondaryActionLabel: '标记完成',
+      extractedCode: base.extractedCode,
+      extractedPhone: base.extractedPhone,
+      extractedAmount: base.extractedAmount,
+      inferredLocationName: vision.merchantOrPlace ?? base.inferredLocationName,
+      inferredDistrict: base.inferredDistrict,
+      matchedRecentMemoryId: base.matchedRecentMemoryId,
+      matchedRecentMemoryTitle: base.matchedRecentMemoryTitle,
+      remoteCoverImageUrl: base.remoteCoverImageUrl,
+      imageSourceLabel: '相册原图',
+      sourceBadge: providerLabel,
     };
   }
 

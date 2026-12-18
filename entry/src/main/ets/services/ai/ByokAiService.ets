@@ -95,6 +95,27 @@ interface ResolvePoiBody {
   rawDistrict: string;
 }
 
+interface PhotoVisionBody {
+  imageBase64: string;
+  mimeType: string;
+  ocrText: string;
+  userNote: string;
+  locationName: string;
+  photoTakenLabel: string;
+}
+
+export interface PhotoVisionResponse {
+  title: string;
+  motivationTag: string;
+  motivationSummary: string;
+  sceneDesc: string;
+  category: string;
+  merchantOrPlace: string | null;
+  suggestedRemindHint: string | null;
+  implicitTags: string[];
+  model: string;
+}
+
 const SENSITIVE_PATTERNS: RegExp[] = [
   /公民身份号码|居民身份证/,
   /\b\d{17}[\dXx]\b/,
@@ -333,6 +354,50 @@ export class ByokAiService {
         throw new Error(`ROUTE_INTENT_FAILED_${resp.responseCode}`);
       }
       return JSON.parse(String(resp.result)) as RouteVoiceIntentResponse;
+    } finally {
+      req.destroy();
+    }
+  }
+
+  /**
+   * True Multimodal Photo Vision via AWS 3-provider cascade (ModelScope Qwen3.8-Flash-Next -> Zhipu glm-4v-flash).
+   * Never invoked on sensitive local-only documents (ID cards, OTP SMS, bank cards).
+   */
+  async analyzePhotoVisionViaServer(
+    serverBaseUrl: string,
+    imageBase64: string,
+    ocrText: string,
+    userNote: string,
+    locationName: string,
+    photoTakenLabel: string
+  ): Promise<PhotoVisionResponse> {
+    if (ByokAiService.isLikelySensitive(ocrText) || ByokAiService.isLikelySensitive(userNote)) {
+      throw new Error('SENSITIVE_CONTENT_BLOCKED_FROM_CLOUD');
+    }
+    const body: PhotoVisionBody = {
+      imageBase64,
+      mimeType: 'image/jpeg',
+      ocrText,
+      userNote,
+      locationName,
+      photoTakenLabel,
+    };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    const req = http.createHttp();
+    try {
+      const resp = await req.request(`${serverBaseUrl.replace(/\/$/, '')}/v1/ai/analyze-photo`, {
+        method: http.RequestMethod.POST,
+        header: headers,
+        extraData: JSON.stringify(body),
+        connectTimeout: 8000,
+        readTimeout: 16000,
+      });
+      if (resp.responseCode !== 200) {
+        throw new Error(`PHOTO_VISION_FAILED_${resp.responseCode}`);
+      }
+      return JSON.parse(String(resp.result)) as PhotoVisionResponse;
     } finally {
       req.destroy();
     }

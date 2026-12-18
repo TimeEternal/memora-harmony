@@ -12,6 +12,7 @@ import {
 import {
   ByokAiService,
   MotivationEnrichResponse,
+  PhotoVisionResponse,
   PoiCandidateItem,
   RecentMemoryHintPayload,
   ResolvedPoiResponse,
@@ -136,8 +137,8 @@ struct Index {
   @State isVerifyingSms: boolean = false;
 
   @State showByokSheet: boolean = false;
-  @State byokBaseUrl: string = 'https://openrouter.ai/api/v1';
-  @State byokModelName: string = '~z-ai/glm-latest:free';
+  @State byokBaseUrl: string = 'https://api-inference.modelscope.cn/v1';
+  @State byokModelName: string = 'Qwen/Qwen3.8-Flash-Next';
   @State byokApiKeyInput: string = '';
   @State hasSavedByokKey: boolean = false;
 
@@ -862,8 +863,42 @@ struct Index {
 
     this.isAiAnalyzing = true;
     try {
-      // 1. Live Motivation + Auto Recent Photo Link + Auto Web Cover Image via AWS OpenRouter
       const hasLocal: boolean = this.capturedFileUri.length > 0;
+
+      // Path A: User picked a local non-sensitive photo -> Run TRUE Multimodal Vision (Qwen3.8-Flash-Next / GLM-4V)!
+      if (hasLocal && this.capturedSandboxPath.length > 0 && !this.captureLocalOnly) {
+        const b64: string = await NativeKitsService.encodeCompressedPhotoBase64(this.capturedSandboxPath);
+        if (b64.length > 0 && seq === this.aiRequestSeq && this.showCaptureSheet) {
+          const visionRes: PhotoVisionResponse = await aiSvc.analyzePhotoVisionViaServer(
+            AppConfig.SERVER_BASE_URL,
+            b64,
+            ocr,
+            note,
+            this.captureLocation?.locationName ?? '',
+            this.capturedPhotoTakenLabel.length > 0 ? this.capturedPhotoTakenLabel : this.capturedPhotoTakenAt
+          );
+          if (seq === this.aiRequestSeq && this.showCaptureSheet) {
+            const visionDraft: AiCaptureDraft = ContextEngineService.mergePhotoVisionIntoDraft(
+              baseDraft,
+              visionRes
+            );
+            this.aiDraft = visionDraft;
+            if (visionDraft.suggestedTitle.length > 0) {
+              this.capturedTitle = visionDraft.suggestedTitle;
+            }
+            if (visionRes.sceneDesc.length > 0 && this.capturedOcrText.length === 0) {
+              // Persist visual scene description so even zero-text photos are searchable later!
+              this.capturedOcrText = `${visionRes.sceneDesc} ${visionRes.implicitTags.join(' ')}`.trim();
+            }
+            if (this.captureSpaceId.length === 0) {
+              this.captureSpaceId = visionDraft.spaceId;
+            }
+            return;
+          }
+        }
+      }
+
+      // Path B: Voice/text-first capture -> Live Motivation + Auto Recent Link + Auto Web Cover Image
       const motiveResp: MotivationEnrichResponse = await aiSvc.enrichMotivationViaServer(
         AppConfig.SERVER_BASE_URL,
         auth.isSignedIn() ? auth.getAccessToken() : '',
