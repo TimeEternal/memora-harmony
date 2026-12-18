@@ -1,5 +1,15 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction, router } from '@kit.ArkUI';
+import {
+  AccountLoginModal,
+  ByokConfigModal,
+  CreateJoinSpaceModal,
+  RankedRecallModal,
+} from '../components/MemoraModals';
+import { MemoryCardView } from '../components/MemoryCardView';
+import { NowRadarView } from '../components/NowRadarView';
+import { SharedStreamView } from '../components/SharedStreamView';
+import { SpacesHubView } from '../components/SpacesHubView';
 import { AppConfig } from '../config/AppConfig';
 import {
   ByokConfig,
@@ -26,6 +36,7 @@ import {
   ScoredRecallCandidate,
   SmartSearchAnswer,
 } from '../services/harmony/ContextEngineService';
+import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import {
   ForwardGeocodedPlace,
   GpsSnapshot,
@@ -64,30 +75,47 @@ const VAULT_BYOK_URL = 'memora_byok_base_url';
 const VAULT_BYOK_MODEL = 'memora_byok_model';
 const VAULT_BYOK_KEY = 'memora_byok_api_key';
 
+/**
+ * Memora (拾忆) Root Page Coordinator.
+ *
+ * Clean Architecture:
+ * - Delegates Tab 0 (此刻), Tab 1 Cards (拾忆), Tab 2 (共享), Bottom Tab 2 (空间), and Modals
+ *   to dedicated single-responsibility components under ets/components/.
+ * - Precomputes all derived lists once per state refresh (zero repeated filtering in build()).
+ * - Uses native swipeable Tabs + TabsController + HapticFeedback for crisp flagship interaction.
+ */
 @Entry
 @Component
 struct Index {
-  // Primary Bottom Navigation: 'home' (拾忆) | 'spaces' (空间)
+  // Navigation state: Bottom ('home' | 'spaces') & Swipeable Top Tabs (0=此刻 | 1=拾忆 | 2=共享)
   @State activeBottomTab: string = 'home';
-
-  // Home Feed States
-  @State activeTopTab: string = 'feed'; // now | feed | shared
+  @State topTabIndex: number = 1;
   @State activeFilter: string = 'all';
   @State selectedSpaceFilterId: string = '';
   @State selectedSpaceFilterName: string = '';
+  @State selectedSharedSpaceId: string = '';
   @State showSearchBar: boolean = false;
   @State searchQuery: string = '';
   @State smartSearchAnswer: SmartSearchAnswer | null = null;
   @State currentDistrict: string = '西湖商圈';
   @State currentGpsLabel: string = '未定位';
 
-  @State memories: MemoryCard[] = [];
+  // Precomputed View Slices (Updated once in refreshFeed() for 60/120fps scrolling)
+  @State leftMemories: MemoryCard[] = [];
+  @State rightMemories: MemoryCard[] = [];
+  @State nowUrgentMemories: MemoryCard[] = [];
+  @State nowNearbyMemories: MemoryCard[] = [];
+  @State sharedMemories: MemoryCard[] = [];
+  @State sharedSpaces: SpaceItem[] = [];
   @State spaces: SpaceItem[] = [];
+  @State activeMemoryCount: number = 0;
+  @State locatedMemoryCount: number = 0;
+  @State privateMemoryCount: number = 0;
   @State topRecommendation: ContextRecommendation | null = null;
 
-  // Voice + EXIF GPS + AI Ghost-Draft Quick Capture Sheet state
+  // Voice + EXIF + Vision Capture Sheet state
   @State showCaptureSheet: boolean = false;
-  @State capturedTitle: string = '点右侧「选图」从相册挑一张照片或截图';
+  @State capturedTitle: string = '直接按住说话即可，无需先选图';
   @State capturedFileUri: string = '';
   @State capturedSandboxPath: string = '';
   @State capturedByteSize: number = 0;
@@ -108,12 +136,12 @@ struct Index {
   @State isAiAnalyzing: boolean = false;
   @State dismissAiGhost: boolean = false;
 
-  // Global Siri Orb Long-Press Overlay (SAVE vs ASK auto-router) & Ranked Recall Sheet
+  // Global Siri Orb Long-Press Overlay & Ranked Recall Sheet
   @State showGlobalVoiceOrb: boolean = false;
   @State isGlobalOrbListening: boolean = false;
   @State isGlobalOrbProcessing: boolean = false;
   @State globalOrbText: string = '';
-  @State globalOrbIntent: string = 'detecting'; // 'detecting' | 'ask' | 'save'
+  @State globalOrbIntent: string = 'detecting';
   @State showRecallSheet: boolean = false;
   @State recallResult: SmartSearchAnswer | null = null;
   @State recallQueryText: string = '';
@@ -122,9 +150,9 @@ struct Index {
   @State lastOrbSavedText: string = '';
   @State showOrbSwitchBanner: boolean = false;
 
-  // Dedicated Focused Sheets for Spaces Hub (Zero inline form clutter!)
+  // Dedicated Focused Modal States
   @State showCreateJoinSheet: boolean = false;
-  @State spaceModalTab: string = 'create'; // 'create' | 'join'
+  @State spaceModalTab: string = 'create';
   @State newSpaceNameInput: string = '';
   @State joinInviteCodeInput: string = '';
 
@@ -142,6 +170,7 @@ struct Index {
   @State byokApiKeyInput: string = '';
   @State hasSavedByokKey: boolean = false;
 
+  private topTabsController: TabsController = new TabsController();
   private lastGps: GpsSnapshot | null = null;
   private smsTimerId: number = -1;
   private waveTimerId: number = -1;
@@ -162,8 +191,23 @@ struct Index {
   }
 
   aboutToDisappear(): void {
-    this.clearSmsTimer();
-    this.stopWaveAnimation();
+    this.clearAllTimers();
+    NativeKitsService.shutdownVoiceEngine();
+  }
+
+  private getAbilityContext(): common.UIAbilityContext {
+    return getContext(this) as common.UIAbilityContext;
+  }
+
+  private clearAllTimers(): void {
+    if (this.smsTimerId !== -1) {
+      clearInterval(this.smsTimerId);
+      this.smsTimerId = -1;
+    }
+    if (this.waveTimerId !== -1) {
+      clearInterval(this.waveTimerId);
+      this.waveTimerId = -1;
+    }
     if (this.aiDebounceTimerId !== -1) {
       clearTimeout(this.aiDebounceTimerId);
       this.aiDebounceTimerId = -1;
@@ -176,27 +220,18 @@ struct Index {
       clearTimeout(this.orbSwitchBannerTimerId);
       this.orbSwitchBannerTimerId = -1;
     }
-    NativeKitsService.shutdownVoiceEngine();
-  }
-
-  private getAbilityContext(): common.UIAbilityContext {
-    return getContext(this) as common.UIAbilityContext;
-  }
-
-  private clearSmsTimer(): void {
-    if (this.smsTimerId !== -1) {
-      clearInterval(this.smsTimerId);
-      this.smsTimerId = -1;
-    }
   }
 
   private startSmsCooldown(seconds: number): void {
-    this.clearSmsTimer();
+    if (this.smsTimerId !== -1) {
+      clearInterval(this.smsTimerId);
+    }
     this.smsCooldown = seconds;
     this.smsTimerId = setInterval(() => {
       if (this.smsCooldown <= 1) {
         this.smsCooldown = 0;
-        this.clearSmsTimer();
+        clearInterval(this.smsTimerId);
+        this.smsTimerId = -1;
       } else {
         this.smsCooldown -= 1;
       }
@@ -204,7 +239,9 @@ struct Index {
   }
 
   private startWaveAnimation(): void {
-    this.stopWaveAnimation();
+    if (this.waveTimerId !== -1) {
+      clearInterval(this.waveTimerId);
+    }
     this.waveTimerId = setInterval(() => {
       this.wavePhase = (this.wavePhase + 1) % 4;
     }, 180);
@@ -217,11 +254,79 @@ struct Index {
     }
   }
 
-  private formatDistance(meters: number): string {
-    if (meters >= 1000) {
-      return `${(meters / 1000).toFixed(1)}km`;
+  // ==================== DATA & STATE REFRESH (PRECOMPUTED SLICES) ====================
+
+  private refreshFeed(): void {
+    const repo: LocalMemoryRepository = LocalMemoryRepository.getInstance();
+    const allActive: MemoryCard[] = repo.getActiveMemories();
+    this.spaces = repo.getSpaces();
+    this.sharedSpaces = this.spaces.filter((s: SpaceItem) => s.spaceType === 'shared');
+    this.activeMemoryCount = allActive.length;
+    this.locatedMemoryCount = repo.getLocatedMemoryCount();
+    this.privateMemoryCount = repo.getPrivateMemoryCount();
+
+    // 1. Feed Tab (拾忆): Search or filtered 2-column masonry
+    let feedList: MemoryCard[] = [];
+    if (this.searchQuery.trim().length > 0) {
+      const smartAns: SmartSearchAnswer | null = ContextEngineService.smartSearchMemories(
+        this.searchQuery,
+        repo.getMemories()
+      );
+      this.smartSearchAnswer = smartAns;
+      feedList = smartAns !== null
+        ? smartAns.matchedCards
+        : repo.searchMemories(this.searchQuery, 'feed', this.activeFilter, this.selectedSpaceFilterId);
+    } else {
+      this.smartSearchAnswer = null;
+      feedList = repo.searchMemories('', 'feed', this.activeFilter, this.selectedSpaceFilterId);
     }
-    return `${meters}m`;
+
+    const left: MemoryCard[] = [];
+    const right: MemoryCard[] = [];
+    for (let i: number = 0; i < feedList.length; i++) {
+      if (i % 2 === 0) {
+        left.push(feedList[i]);
+      } else {
+        right.push(feedList[i]);
+      }
+    }
+    this.leftMemories = left;
+    this.rightMemories = right;
+
+    // 2. Now Radar Tab (此刻): Temporary/Urgent items + Distance-sorted Nearby items
+    const nonPrivate: MemoryCard[] = allActive.filter((m: MemoryCard) => m.privacy !== 'local_only');
+    this.nowUrgentMemories = nonPrivate.filter(
+      (m: MemoryCard) =>
+        m.lifecycle === 'temp' ||
+        m.category === 'parking' ||
+        (m.urgencyBadge !== undefined && m.urgencyBadge.length > 0)
+    );
+    const nearby: MemoryCard[] = nonPrivate.filter((m: MemoryCard) => m.location !== undefined);
+    nearby.sort((a: MemoryCard, b: MemoryCard) => {
+      const da: number = a.location?.distanceMeters ?? 999999;
+      const db: number = b.location?.distanceMeters ?? 999999;
+      return da - db;
+    });
+    this.nowNearbyMemories = nearby;
+
+    // 3. Shared Stream Tab (共享): All shared-space memories
+    this.sharedMemories = allActive.filter((m: MemoryCard) => m.isSharedSpace);
+
+    this.topRecommendation = ContextEngineService.computeTopRecommendation(
+      repo.getMemories(),
+      this.currentDistrict
+    );
+  }
+
+  private switchTopTab(idx: number): void {
+    if (this.topTabIndex === idx) {
+      return;
+    }
+    HapticFeedback.tabSwitch();
+    animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
+      this.topTabIndex = idx;
+    });
+    this.topTabsController.changeIndex(idx);
   }
 
   private async initSessionAndContext(): Promise<void> {
@@ -239,9 +344,7 @@ struct Index {
     }
     this.hasSavedByokKey = savedKey.length > 0;
 
-    // Fetch current device GPS even in local guest mode so distances & fallback location work!
     await this.refreshCurrentGps(false);
-
     if (this.isLoggedIn) {
       await this.syncPushAndLocationContext();
     }
@@ -281,7 +384,7 @@ struct Index {
     const cloudSpaces: SpaceItem[] = await sync.listSpaces(token).catch(() => []);
     if (cloudSpaces.length > 0) {
       LocalMemoryRepository.getInstance().mergeCloudSpaces(cloudSpaces);
-      this.spaces = LocalMemoryRepository.getInstance().getSpaces();
+      this.refreshFeed();
     }
 
     const pushToken: string = await NativeKitsService.getHarmonyPushToken();
@@ -304,82 +407,6 @@ struct Index {
     }
   }
 
-  private refreshFeed(): void {
-    const repo: LocalMemoryRepository = LocalMemoryRepository.getInstance();
-    this.spaces = repo.getSpaces();
-
-    if (this.searchQuery.trim().length > 0) {
-      const smartAns: SmartSearchAnswer | null = ContextEngineService.smartSearchMemories(
-        this.searchQuery,
-        repo.getMemories()
-      );
-      this.smartSearchAnswer = smartAns;
-      if (smartAns !== null) {
-        this.memories = smartAns.matchedCards;
-      } else {
-        this.memories = repo.searchMemories(
-          this.searchQuery,
-          this.activeTopTab,
-          this.activeFilter,
-          this.selectedSpaceFilterId
-        );
-      }
-    } else {
-      this.smartSearchAnswer = null;
-      this.memories = repo.searchMemories(
-        '',
-        this.activeTopTab,
-        this.activeFilter,
-        this.selectedSpaceFilterId
-      );
-    }
-
-    this.topRecommendation = ContextEngineService.computeTopRecommendation(
-      repo.getMemories(),
-      this.currentDistrict
-    );
-  }
-
-  private getLeftColumnMemories(): MemoryCard[] {
-    const list: MemoryCard[] = [];
-    for (let i: number = 0; i < this.memories.length; i++) {
-      if (i % 2 === 0) {
-        list.push(this.memories[i]);
-      }
-    }
-    return list;
-  }
-
-  private getRightColumnMemories(): MemoryCard[] {
-    const list: MemoryCard[] = [];
-    for (let i: number = 0; i < this.memories.length; i++) {
-      if (i % 2 === 1) {
-        list.push(this.memories[i]);
-      }
-    }
-    return list;
-  }
-
-  private getLeftSpaces(): SpaceItem[] {
-    const list: SpaceItem[] = [];
-    for (let i: number = 0; i < this.spaces.length; i++) {
-      if (i % 2 === 0) {
-        list.push(this.spaces[i]);
-      }
-    }
-    return list;
-  }
-
-  private getRightSpaces(): SpaceItem[] {
-    const list: SpaceItem[] = [];
-    for (let i: number = 0; i < this.spaces.length; i++) {
-      if (i % 2 === 1) {
-        list.push(this.spaces[i]);
-      }
-    }
-    return list;
-  }
-
   private openDetail(
     card: MemoryCard,
     fromRec: ContextRecommendation | null,
@@ -398,22 +425,27 @@ struct Index {
     });
   }
 
-  private clearGlobalOrbFallbackTimer(): void {
-    if (this.globalOrbFallbackTimerId !== -1) {
-      clearTimeout(this.globalOrbFallbackTimerId);
-      this.globalOrbFallbackTimerId = -1;
+  private async handleNowQuickAction(card: MemoryCard, actionLabel: string): Promise<void> {
+    if (actionLabel.includes('复制')) {
+      const text: string = card.aiFields?.pickupOrVoucherCode ?? card.title;
+      await NativeKitsService.copyToClipboard(text);
+      promptAction.showToast({ message: `已复制：${text}` });
+      return;
     }
+    this.openDetail(card, null);
   }
 
-  /**
-   * Global Siri Orb Long-Press: directly listen without opening any form,
-   * auto-classify ASK vs SAVE in real time, and commit EXACTLY ONCE on final ASR result!
-   */
+  // ==================== GLOBAL SIRI ORB (LIVE AI SAVE vs ASK) ====================
+
   private async startGlobalOrbVoice(): Promise<void> {
     if (this.isGlobalOrbListening || this.isGlobalOrbProcessing) {
       return;
     }
-    this.clearGlobalOrbFallbackTimer();
+    HapticFeedback.orbEngage();
+    if (this.globalOrbFallbackTimerId !== -1) {
+      clearTimeout(this.globalOrbFallbackTimerId);
+      this.globalOrbFallbackTimerId = -1;
+    }
     this.globalOrbCommitted = false;
     this.showCaptureSheet = false;
     this.showGlobalVoiceOrb = true;
@@ -434,7 +466,10 @@ struct Index {
       (finalText: string) => {
         this.isGlobalOrbListening = false;
         this.stopWaveAnimation();
-        this.clearGlobalOrbFallbackTimer();
+        if (this.globalOrbFallbackTimerId !== -1) {
+          clearTimeout(this.globalOrbFallbackTimerId);
+          this.globalOrbFallbackTimerId = -1;
+        }
         const chosen: string = finalText.trim().length > 0 ? finalText.trim() : this.globalOrbText.trim();
         if (chosen.length > 0) {
           this.globalOrbText = chosen;
@@ -447,7 +482,6 @@ struct Index {
       (errMsg: string) => {
         this.isGlobalOrbListening = false;
         this.stopWaveAnimation();
-        this.clearGlobalOrbFallbackTimer();
         if (!this.globalOrbCommitted) {
           this.showGlobalVoiceOrb = false;
           promptAction.showToast({ message: errMsg });
@@ -466,12 +500,10 @@ struct Index {
     if (!this.isGlobalOrbListening) {
       return;
     }
+    HapticFeedback.lightTap();
     NativeKitsService.finishPressHoldVoice();
     this.isGlobalOrbListening = false;
     this.stopWaveAnimation();
-    // Wait for CoreSpeechKit's final complete sentence via onFinalText (NEVER commit truncated partials!).
-    // Safety fallback fires ONLY if onFinalText fails to arrive within 1200ms.
-    this.clearGlobalOrbFallbackTimer();
     this.globalOrbFallbackTimerId = setTimeout(() => {
       this.globalOrbFallbackTimerId = -1;
       if (!this.globalOrbCommitted) {
@@ -493,12 +525,10 @@ struct Index {
       return;
     }
     this.globalOrbCommitted = true;
-    this.clearGlobalOrbFallbackTimer();
     this.isGlobalOrbProcessing = true;
     const repo: LocalMemoryRepository = LocalMemoryRepository.getInstance();
     const allMemories: MemoryCard[] = repo.getMemories();
 
-    // Use LIVE AWS AI (OpenRouter) to genuinely decide SAVE vs ASK + semantic recall!
     let intent: 'ask' | 'save' = forcedIntent ?? ContextEngineService.classifyVoiceIntent(spokenText);
     let aiMatchedIds: string[] = [];
     let aiDirectAnswer: string | null = null;
@@ -517,8 +547,7 @@ struct Index {
         return s;
       });
       try {
-        const aiSvcRoute: ByokAiService = new ByokAiService();
-        const routeRes: RouteVoiceIntentResponse = await aiSvcRoute.routeVoiceIntentViaServer(
+        const routeRes: RouteVoiceIntentResponse = await new ByokAiService().routeVoiceIntentViaServer(
           AppConfig.SERVER_BASE_URL,
           spokenText,
           memSummaries
@@ -527,14 +556,13 @@ struct Index {
         aiMatchedIds = routeRes.matchedMemoryIds;
         aiDirectAnswer = routeRes.directAnswer;
       } catch (_err) {
-        // Offline / timeout -> keep sharpened local classifier decision cleanly
+        // Offline fallback keeps sharpened local decision
       }
     }
 
     this.globalOrbIntent = intent;
 
     if (intent === 'ask') {
-      // Combine AI semantic matches with local smart search so recall is both intelligent and rock-solid
       let ans: SmartSearchAnswer | null = null;
       if (aiMatchedIds.length > 0) {
         const aiCands: ScoredRecallCandidate[] = [];
@@ -569,6 +597,7 @@ struct Index {
 
       if (ans === null || ans.candidates.length === 0) {
         this.activeBottomTab = 'home';
+        this.switchTopTab(1);
         this.showSearchBar = true;
         this.searchQuery = spokenText;
         this.refreshFeed();
@@ -590,8 +619,7 @@ struct Index {
       return;
     }
 
-    // SAVE MODE: Only attach user's current GPS for RIGHT-HERE moments (parking / "刚才" / "这里").
-    // Future plans like "明天去吃海底捞" must NOT steal home/office GPS — instead we forward-geocode the real place!
+    // SAVE MODE: 0ms Optimistic Save + Async AI Motivation & Web Cover Enrichment
     const isRightHereMoment: boolean =
       spokenText.includes('停车') ||
       spokenText.includes('车位') ||
@@ -615,12 +643,7 @@ struct Index {
           }
         : undefined;
 
-    const initialDraft: AiCaptureDraft = ContextEngineService.inferCaptureDraft(
-      '',
-      spokenText,
-      rightHereLoc
-    );
-
+    const initialDraft: AiCaptureDraft = ContextEngineService.inferCaptureDraft('', spokenText, rightHereLoc);
     const savedCard: MemoryCard = repo.addCapturedMemory(
       initialDraft.suggestedTitle,
       spokenText,
@@ -635,9 +658,9 @@ struct Index {
     this.isGlobalOrbProcessing = false;
     this.showGlobalVoiceOrb = false;
     this.activeBottomTab = 'home';
+    this.switchTopTab(1);
     this.refreshFeed();
 
-    // Show 5-second one-tap "Actually I wanted to ASK" switch banner so misclassifications are zero-friction
     this.lastOrbSavedId = savedCard.memoryId;
     this.lastOrbSavedTitle = savedCard.title;
     this.lastOrbSavedText = spokenText;
@@ -650,11 +673,8 @@ struct Index {
       this.orbSwitchBannerTimerId = -1;
     }, 5500);
 
-    promptAction.showToast({
-      message: `已记住《${savedCard.title}》，AI 正在配图与查地址…`,
-    });
+    promptAction.showToast({ message: `已记住《${savedCard.title}》，AI 正在配图与查地址…` });
 
-    // Background live enrichment: AI motivation + download cover photo into local sandbox + forward-geocode real place!
     const recentList: MemoryCard[] = repo
       .getActiveMemories()
       .filter((m: MemoryCard) => m.memoryId !== savedCard.memoryId)
@@ -669,9 +689,8 @@ struct Index {
       return h;
     });
     const auth: AuthService = AuthService.getInstance();
-    const aiSvc: ByokAiService = new ByokAiService();
 
-    aiSvc
+    new ByokAiService()
       .enrichMotivationViaServer(
         AppConfig.SERVER_BASE_URL,
         auth.isSignedIn() ? auth.getAccessToken() : '',
@@ -687,8 +706,6 @@ struct Index {
           motiveResp,
           recentList
         );
-
-        // 1. Download cover image to local sandbox so Image() ALWAYS displays reliably!
         let localCoverUri: string = '';
         if (enrichedDraft.remoteCoverImageUrl !== undefined && enrichedDraft.remoteCoverImageUrl.length > 0) {
           localCoverUri = await NativeKitsService.downloadImageToSandbox(
@@ -696,8 +713,6 @@ struct Index {
             enrichedDraft.remoteCoverImageUrl
           );
         }
-
-        // 2. Forward-geocode the real restaurant/place name if not a right-here moment
         let resolvedPlaceLoc: LocationContext | undefined = rightHereLoc;
         if (
           !isRightHereMoment &&
@@ -739,32 +754,20 @@ struct Index {
             };
           }
         }
-
-        repo.applyAsyncAiEnrichment(
-          savedCard.memoryId,
-          enrichedDraft,
-          localCoverUri,
-          resolvedPlaceLoc
-        );
+        repo.applyAsyncAiEnrichment(savedCard.memoryId, enrichedDraft, localCoverUri, resolvedPlaceLoc);
         this.refreshFeed();
-
-        if (localCoverUri.length > 0 || enrichedDraft.remoteCoverImageUrl !== undefined) {
-          promptAction.showToast({
-            message: `已为《${enrichedDraft.suggestedTitle}》配好实拍图`,
-          });
-        } else if (enrichedDraft.matchedRecentMemoryTitle !== undefined) {
-          promptAction.showToast({
-            message: `已自动关联记忆《${enrichedDraft.matchedRecentMemoryTitle}》`,
-          });
+        if (localCoverUri.length > 0) {
+          promptAction.showToast({ message: `已为《${enrichedDraft.suggestedTitle}》配好实拍图` });
         }
       })
-      .catch(() => {
-        // Already saved cleanly on device
-      });
+      .catch(() => {});
   }
 
+  // ==================== CAPTURE SHEET HANDLERS ====================
+
   private openCaptureModal(): void {
-    this.capturedTitle = '直接按住说话即可，无需先选图';
+    HapticFeedback.lightTap();
+    this.capturedTitle = '直接按住说话即可，或选图自动看懂画面';
     this.capturedFileUri = '';
     this.capturedSandboxPath = '';
     this.capturedByteSize = 0;
@@ -796,13 +799,10 @@ struct Index {
     }, 650);
   }
 
-  /**
-   * Run instant 0ms on-device scenario guess + parallel live AI understanding (BYOK / AWS OpenRouter).
-   */
   private triggerAiIntentGuess(): void {
     const ocr: string = this.capturedOcrText.trim();
     const note: string = this.captureVoiceText.trim();
-    if (ocr.length === 0 && note.length === 0 && this.captureLocation === null) {
+    if (ocr.length === 0 && note.length === 0 && this.captureLocation === null && this.capturedFileUri.length === 0) {
       this.aiDraft = null;
       return;
     }
@@ -816,26 +816,17 @@ struct Index {
     if (this.capturedFileUri.length > 0 && instantDraft.suggestedTitle.length > 0) {
       this.capturedTitle = instantDraft.suggestedTitle;
     }
-
-    // Recompute nearby memory count whenever location or inferred district updates
-    const nearby: MemoryCard[] = LocalMemoryRepository.getInstance().findNearbyMemories(
+    this.captureNearbyCount = LocalMemoryRepository.getInstance().findNearbyMemories(
       locCtx?.latitude,
       locCtx?.longitude,
       locCtx?.businessDistrict ?? instantDraft.inferredDistrict
-    );
-    this.captureNearbyCount = nearby.length;
+    ).length;
 
-    // Never call any cloud AI if content is sensitive or local-only
     if (this.captureLocalOnly || ByokAiService.isLikelySensitive(ocr)) {
       this.isAiAnalyzing = false;
       return;
     }
 
-    if (ocr.length === 0 && note.length === 0) {
-      return;
-    }
-
-    // Fire async live AI call (BYOK first, then AWS OpenRouter free channel if signed in)
     const seq: number = ++this.aiRequestSeq;
     this.runLiveAiEnhancement(seq, ocr, note, instantDraft);
   }
@@ -864,8 +855,6 @@ struct Index {
     this.isAiAnalyzing = true;
     try {
       const hasLocal: boolean = this.capturedFileUri.length > 0;
-
-      // Path A: User picked a local non-sensitive photo -> Run TRUE Multimodal Vision (Qwen3.8-Flash-Next / GLM-4V)!
       if (hasLocal && this.capturedSandboxPath.length > 0 && !this.captureLocalOnly) {
         const b64: string = await NativeKitsService.encodeCompressedPhotoBase64(this.capturedSandboxPath);
         if (b64.length > 0 && seq === this.aiRequestSeq && this.showCaptureSheet) {
@@ -887,7 +876,6 @@ struct Index {
               this.capturedTitle = visionDraft.suggestedTitle;
             }
             if (visionRes.sceneDesc.length > 0 && this.capturedOcrText.length === 0) {
-              // Persist visual scene description so even zero-text photos are searchable later!
               this.capturedOcrText = `${visionRes.sceneDesc} ${visionRes.implicitTags.join(' ')}`.trim();
             }
             if (this.captureSpaceId.length === 0) {
@@ -898,7 +886,10 @@ struct Index {
         }
       }
 
-      // Path B: Voice/text-first capture -> Live Motivation + Auto Recent Link + Auto Web Cover Image
+      if (ocr.length === 0 && note.length === 0) {
+        return;
+      }
+
       const motiveResp: MotivationEnrichResponse = await aiSvc.enrichMotivationViaServer(
         AppConfig.SERVER_BASE_URL,
         auth.isSignedIn() ? auth.getAccessToken() : '',
@@ -915,8 +906,6 @@ struct Index {
           motiveResp,
           recentList
         );
-
-        // If user also saved BYOK key and we have OCR text, enrich structured fields directly via BYOK
         if (savedKey.length > 0 && ocr.length > 0) {
           const cfg: ByokConfig = {
             baseUrl: this.byokBaseUrl,
@@ -931,8 +920,6 @@ struct Index {
             merged = ContextEngineService.mergeCloudAiIntoDraft(merged, extracted);
           }
         }
-
-        // Download AI web cover into local sandbox so Image() preview & saved card display 100% reliably
         if (
           this.capturedFileUri.length === 0 &&
           merged.remoteCoverImageUrl !== undefined &&
@@ -946,7 +933,6 @@ struct Index {
             this.capturedFileUri = downloaded;
           }
         }
-
         this.aiDraft = merged;
         if (merged.suggestedTitle.length > 0) {
           this.capturedTitle = merged.suggestedTitle;
@@ -954,22 +940,9 @@ struct Index {
         if (this.captureSpaceId.length === 0) {
           this.captureSpaceId = merged.spaceId;
         }
-        if (
-          this.captureLocation === null &&
-          merged.inferredLocationName !== undefined &&
-          merged.inferredLocationName.length > 0
-        ) {
-          this.captureLocation = {
-            locationName: merged.inferredLocationName,
-            businessDistrict: merged.inferredDistrict ?? this.currentDistrict,
-            source: 'inferred',
-            geofenceRadiusMeters: 500,
-            geofenceEnabled: true,
-          };
-        }
       }
     } catch (_err) {
-      // Gracefully keep instant on-device draft without interrupting user flow
+      // Gracefully keep instant draft
     } finally {
       if (seq === this.aiRequestSeq) {
         this.isAiAnalyzing = false;
@@ -978,6 +951,7 @@ struct Index {
   }
 
   private async handlePickRealPhoto(): Promise<void> {
+    HapticFeedback.lightTap();
     try {
       const picked: PickedPhotoResult | null = await NativeKitsService.pickScreenshotAndRunOcr(
         this.getAbilityContext()
@@ -994,7 +968,6 @@ struct Index {
       this.nearbyLandmarkChoices = [];
       this.dismissAiGhost = false;
 
-      // 1. Prioritize Photo EXIF GPS + upgrade raw street ("xx区xx弄xx号") -> Scenic Landmark POI!
       if (picked.exifLocation !== undefined) {
         const exif: PhotoExifLocation = picked.exifLocation;
         const distMeters: number | undefined =
@@ -1019,11 +992,6 @@ struct Index {
           geofenceEnabled: true,
           distanceMeters: distMeters,
         };
-        promptAction.showToast({
-          message: `已读出照片定位与时间，正在匹配景点/地标…`,
-        });
-
-        // Upgrade street number -> real scenic landmark / POI via AWS Overpass/Nominatim
         this.isResolvingPoi = true;
         new ByokAiService()
           .resolveScenicPoiViaServer(
@@ -1056,37 +1024,18 @@ struct Index {
                 distanceMeters: distMeters,
               };
               this.triggerAiIntentGuess();
-              promptAction.showToast({ message: `已识别为地标「${poiRes.poiName}」` });
             }
           })
           .catch(() => {
             this.isResolvingPoi = false;
           });
-      } else if (this.lastGps !== null) {
-        // Fallback: bind current device GPS if photo has no EXIF GPS (e.g. screenshot)
-        this.captureLocation = {
-          locationName: this.lastGps.resolvedAddress?.placeName ?? this.currentGpsLabel,
-          businessDistrict: this.lastGps.resolvedAddress?.businessDistrict ?? this.currentDistrict,
-          fullAddress: this.lastGps.resolvedAddress?.fullAddress,
-          latitude: this.lastGps.latitude,
-          longitude: this.lastGps.longitude,
-          source: 'device_gps',
-          geofenceRadiusMeters: 500,
-          geofenceEnabled: true,
-          distanceMeters: 0,
-        };
       }
 
       if (picked.ocrText.length > 0 && ByokAiService.isLikelySensitive(picked.ocrText)) {
         this.captureLocalOnly = true;
         this.capturedTitle = picked.ocrText.split('\n')[0].slice(0, 18);
         promptAction.showToast({ message: '检测到疑似证件/验证码，已自动切换为「仅存本机」' });
-      } else if (picked.exifLocation === undefined) {
-        promptAction.showToast({
-          message: picked.ocrText.length > 0 ? '选图成功，AI 正在理解图内信息…' : '已安全保存原图，按住可补一句话',
-        });
       }
-
       this.triggerAiIntentGuess();
     } catch (_err) {
       promptAction.showToast({ message: '选图已取消' });
@@ -1094,6 +1043,7 @@ struct Index {
   }
 
   private async handleBindCurrentGpsInCapture(): Promise<void> {
+    HapticFeedback.lightTap();
     const gps: GpsSnapshot | null = await NativeKitsService.getCurrentGps(
       this.getAbilityContext(),
       true
@@ -1119,17 +1069,13 @@ struct Index {
       distanceMeters: 0,
     };
     this.triggerAiIntentGuess();
-    promptAction.showToast({ message: `已关联当前位置：${place}` });
   }
 
-  /**
-   * Siri-style Press-and-Hold: TouchType.Down starts real mic capture (recognitionMode=0),
-   * TouchType.Up / Cancel finalizes and commits recognized text directly into captureVoiceText.
-   */
   private async onVoicePressDown(): Promise<void> {
     if (this.isListeningVoice) {
       return;
     }
+    HapticFeedback.orbEngage();
     this.voicePrefixBeforeHold = this.captureVoiceText.trim();
     this.voiceLiveInterim = '';
     this.isListeningVoice = true;
@@ -1140,18 +1086,14 @@ struct Index {
       (partial: string) => {
         this.voiceLiveInterim = partial;
         this.captureVoiceText =
-          this.voicePrefixBeforeHold.length > 0
-            ? `${this.voicePrefixBeforeHold} ${partial}`
-            : partial;
+          this.voicePrefixBeforeHold.length > 0 ? `${this.voicePrefixBeforeHold} ${partial}` : partial;
       },
       (finalText: string) => {
         this.isListeningVoice = false;
         this.stopWaveAnimation();
         if (finalText.length > 0) {
           this.captureVoiceText =
-            this.voicePrefixBeforeHold.length > 0
-              ? `${this.voicePrefixBeforeHold} ${finalText}`
-              : finalText;
+            this.voicePrefixBeforeHold.length > 0 ? `${this.voicePrefixBeforeHold} ${finalText}` : finalText;
           this.triggerAiIntentGuess();
         }
         this.voiceLiveInterim = '';
@@ -1163,7 +1105,6 @@ struct Index {
         promptAction.showToast({ message: errMsg });
       }
     );
-
     if (!started) {
       this.isListeningVoice = false;
       this.stopWaveAnimation();
@@ -1174,13 +1115,14 @@ struct Index {
     if (!this.isListeningVoice) {
       return;
     }
+    HapticFeedback.lightTap();
     NativeKitsService.finishPressHoldVoice();
     this.isListeningVoice = false;
     this.stopWaveAnimation();
-    this.triggerAiIntentGuess();
   }
 
   private async handleSaveCapture(): Promise<void> {
+    HapticFeedback.lightTap();
     if (this.isListeningVoice) {
       NativeKitsService.finishPressHoldVoice();
       this.isListeningVoice = false;
@@ -1198,9 +1140,7 @@ struct Index {
     const cleanTitle: string =
       effectiveDraft.suggestedTitle.length > 0
         ? effectiveDraft.suggestedTitle
-        : (this.captureVoiceText.trim().length > 0
-            ? this.captureVoiceText.trim().slice(0, 18)
-            : '随手拾起的记忆');
+        : (this.captureVoiceText.trim().length > 0 ? this.captureVoiceText.trim().slice(0, 18) : '随手拾起的记忆');
 
     const repo: LocalMemoryRepository = LocalMemoryRepository.getInstance();
     const card: MemoryCard = repo.addCapturedMemory(
@@ -1218,9 +1158,9 @@ struct Index {
 
     const sandboxPath: string = this.capturedSandboxPath;
     const byteSize: number = this.capturedByteSize;
-    const linkedCount: number = card.relatedMemoryIds !== undefined ? card.relatedMemoryIds.length : 0;
     this.showCaptureSheet = false;
     this.activeBottomTab = 'home';
+    this.switchTopTab(1);
     this.refreshFeed();
 
     if (card.privacy === 'local_only') {
@@ -1230,17 +1170,9 @@ struct Index {
 
     const auth: AuthService = AuthService.getInstance();
     if (auth.isSignedIn() && auth.getDefaultSpaceId().length > 0) {
-      promptAction.showToast({
-        message: linkedCount > 0 ? `已保存并关联 ${linkedCount} 条附近记忆，同步 AWS 中…` : '已保存，正在后台同步至 AWS…',
-      });
+      promptAction.showToast({ message: '已保存，正在后台同步至 AWS…' });
       SyncService.getInstance()
-        .syncMemoryAndImageToAws(
-          auth.getAccessToken(),
-          auth.getDefaultSpaceId(),
-          card,
-          sandboxPath,
-          byteSize
-        )
+        .syncMemoryAndImageToAws(auth.getAccessToken(), auth.getDefaultSpaceId(), card, sandboxPath, byteSize)
         .then(() => {
           promptAction.showToast({ message: '已同步至 AWS Aurora DSQL & 私有 S3' });
         })
@@ -1248,15 +1180,11 @@ struct Index {
           promptAction.showToast({ message: '已安全存本机，联网后自动补传' });
         });
     } else {
-      const locMsg: string =
-        card.location?.source === 'photo_exif'
-          ? `已按照片位置「${card.location.locationName}」保存`
-          : '已智能归档到拾忆';
-      promptAction.showToast({
-        message: linkedCount > 0 ? `${locMsg}，并自动关联 ${linkedCount} 条附近记忆` : locMsg,
-      });
+      promptAction.showToast({ message: `已智能存档《${card.title}》` });
     }
   }
+
+  // ==================== ACCOUNT / SPACE / BYOK HANDLERS ====================
 
   private async handleHuaweiLogin(): Promise<void> {
     const auth: AuthService = AuthService.getInstance();
@@ -1268,7 +1196,6 @@ struct Index {
       promptAction.showToast({ message: '已退出云端登录态，本地记忆仍完整保留' });
       return;
     }
-
     try {
       const code: string = await NativeKitsService.requestHuaweiAuthCode(this.getAbilityContext());
       await auth.loginWithHuaweiAuthCode(code);
@@ -1277,9 +1204,7 @@ struct Index {
       promptAction.showToast({ message: '华为账号一键登录成功，已连通 AWS' });
       await this.syncPushAndLocationContext();
     } catch (_err) {
-      promptAction.showToast({
-        message: '华为一键登录需先配置 AGC Client ID / Secret；请先用下方验证码直连 AWS',
-      });
+      promptAction.showToast({ message: '华为一键登录需先配置 AGC Client ID / Secret；请用下方验证码直连 AWS' });
     }
   }
 
@@ -1313,7 +1238,10 @@ struct Index {
     try {
       await AuthService.getInstance().verifySmsOtp(this.smsPhoneInput, this.smsCodeInput);
       this.isLoggedIn = true;
-      this.clearSmsTimer();
+      if (this.smsTimerId !== -1) {
+        clearInterval(this.smsTimerId);
+        this.smsTimerId = -1;
+      }
       this.smsCooldown = 0;
       this.showAccountSheet = false;
       promptAction.showToast({ message: '登录成功，已连接 AWS Aurora DSQL' });
@@ -1333,7 +1261,6 @@ struct Index {
     }
     const auth: AuthService = AuthService.getInstance();
     if (!auth.isSignedIn()) {
-      // Allow instant local prototype shared space creation so user can test immediately!
       const localSp: SpaceItem = {
         spaceId: `space_${Date.now()}`,
         ownerId: 'me',
@@ -1349,16 +1276,12 @@ struct Index {
       this.refreshFeed();
       if (localSp.inviteCode !== undefined) {
         await NativeKitsService.copyToClipboard(localSp.inviteCode);
-        promptAction.showToast({ message: `已创建《${localSp.name}》，登录后自动同步云端` });
+        promptAction.showToast({ message: `已创建《${localSp.name}》，邀请码 ${localSp.inviteCode} 已复制` });
       }
       return;
     }
     try {
-      const sp: SpaceItem = await SyncService.getInstance().createSpace(
-        auth.getAccessToken(),
-        name,
-        'shared'
-      );
+      const sp: SpaceItem = await SyncService.getInstance().createSpace(auth.getAccessToken(), name, 'shared');
       LocalMemoryRepository.getInstance().addSpace(sp);
       this.newSpaceNameInput = '';
       this.showCreateJoinSheet = false;
@@ -1386,10 +1309,7 @@ struct Index {
       return;
     }
     try {
-      const sp: SpaceItem = await SyncService.getInstance().joinSharedSpace(
-        auth.getAccessToken(),
-        code
-      );
+      const sp: SpaceItem = await SyncService.getInstance().joinSharedSpace(auth.getAccessToken(), code);
       LocalMemoryRepository.getInstance().addSpace(sp);
       this.joinInviteCodeInput = '';
       this.showCreateJoinSheet = false;
@@ -1416,207 +1336,50 @@ struct Index {
     promptAction.showToast({ message: '自带 API Key 已加密存入鸿蒙 AssetStoreKit' });
   }
 
-  // ==================== HOME FEED BUILDERS ====================
+  // ==================== BUILDERS ====================
 
   @Builder
-  private TopTabItem(tabKey: string, label: string) {
+  private TopTabItem(tabIdx: number, label: string, badgeCount: number = 0) {
     Column({ space: 4 }) {
-      Text(label)
-        .fontSize(this.activeTopTab === tabKey ? 17 : 15)
-        .fontWeight(this.activeTopTab === tabKey ? FontWeight.Bold : FontWeight.Normal)
-        .fontColor(this.activeTopTab === tabKey ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
+      Row({ space: 3 }) {
+        Text(label)
+          .fontSize(this.topTabIndex === tabIdx ? 18 : 15)
+          .fontWeight(this.topTabIndex === tabIdx ? FontWeight.Bold : FontWeight.Normal)
+          .fontColor(this.topTabIndex === tabIdx ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
+          .animation({ duration: 180, curve: Curve.EaseOut })
+        if (badgeCount > 0) {
+          Column()
+            .width(6)
+            .height(6)
+            .borderRadius(3)
+            .backgroundColor(MemoraTheme.ACCENT_CORAL)
+            .margin({ bottom: 8 })
+        }
+      }
       Column()
-        .width(18)
+        .width(this.topTabIndex === tabIdx ? 20 : 0)
         .height(2.5)
         .borderRadius(2)
-        .backgroundColor(this.activeTopTab === tabKey ? MemoraTheme.INK_PRIMARY : Color.Transparent)
+        .backgroundColor(MemoraTheme.INK_PRIMARY)
+        .animation({ duration: 200, curve: Curve.EaseOut })
     }
-    .padding({ left: 10, right: 10, top: 4, bottom: 2 })
+    .padding({ left: 12, right: 12, top: 4, bottom: 2 })
+    .stateStyles({
+      normal: {
+        .scale({ x: 1, y: 1 })
+      },
+      pressed: {
+        .scale({ x: 0.92, y: 0.92 })
+      },
+    })
     .onClick(() => {
-      this.activeTopTab = tabKey;
-      this.refreshFeed();
+      this.switchTopTab(tabIdx);
     })
   }
 
   @Builder
-  private MasonryCard(card: MemoryCard) {
+  private FeedMasonryTabContent() {
     Column() {
-      Stack({ alignContent: Alignment.TopStart }) {
-        if (card.localImageUri.length > 0) {
-          Image(card.localImageUri)
-            .width('100%')
-            .height(card.heroHeight)
-            .objectFit(ImageFit.Cover)
-        } else if (card.remoteImageUrl !== undefined && card.remoteImageUrl.length > 0) {
-          Image(card.remoteImageUrl)
-            .width('100%')
-            .height(card.heroHeight)
-            .objectFit(ImageFit.Cover)
-        } else if (card.visualKind === 'photo_food') {
-          Image($r('app.media.sample_yakiniku'))
-            .width('100%')
-            .height(card.heroHeight)
-            .objectFit(ImageFit.Cover)
-        } else if (card.visualKind === 'photo_desk') {
-          Image($r('app.media.sample_desk'))
-            .width('100%')
-            .height(card.heroHeight)
-            .objectFit(ImageFit.Cover)
-        } else {
-          Column({ space: 4 }) {
-            Text(card.heroHeadline)
-              .fontSize(card.visualKind === 'voucher' || card.visualKind === 'pickup_code' ? 22 : 15)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(card.heroAccentHex)
-              .textAlign(TextAlign.Center)
-              .maxLines(2)
-            Text(card.heroSubline)
-              .fontSize(11)
-              .fontColor(MemoraTheme.INK_SECONDARY)
-              .textAlign(TextAlign.Center)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .width('100%')
-          .height(card.heroHeight)
-          .padding({ left: 10, right: 10 })
-          .backgroundColor(card.heroBgHex)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(HorizontalAlign.Center)
-        }
-
-        // Top-left Location / Photo EXIF Pill
-        if (card.location !== undefined) {
-          Text(
-            card.location.distanceMeters !== undefined
-              ? `${card.location.businessDistrict.replace('商圈', '')} ${this.formatDistance(card.location.distanceMeters)}`
-              : card.location.businessDistrict.replace('商圈', '')
-          )
-            .fontSize(10)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(MemoraTheme.INK_ON_DARK)
-            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-            .borderRadius(MemoraTheme.RADIUS_PILL)
-            .backgroundColor(MemoraTheme.BG_DARK_GLASS)
-            .margin({ left: 8, top: 8 })
-            .maxLines(1)
-        }
-
-        // Bottom-left Urgency / Temp Badge
-        if (card.urgencyBadge !== undefined) {
-          Text(card.urgencyBadge)
-            .fontSize(10)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(MemoraTheme.INK_ON_DARK)
-            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-            .borderRadius(MemoraTheme.RADIUS_PILL)
-            .backgroundColor(MemoraTheme.ACCENT_CORAL)
-            .position({ x: 8, y: card.heroHeight - 26 })
-        }
-
-        // Bottom-right Thread / Linked count badge
-        if (card.relatedMemoryIds !== undefined && card.relatedMemoryIds.length > 0) {
-          Text(`关联${card.relatedMemoryIds.length}`)
-            .fontSize(10)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(MemoraTheme.INK_ON_DARK)
-            .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-            .borderRadius(MemoraTheme.RADIUS_PILL)
-            .backgroundColor(MemoraTheme.BG_DARK_GLASS)
-            .position({ x: '62%', y: card.heroHeight - 26 })
-        } else if (card.threadCount > 1) {
-          Text(`${card.threadCount}张`)
-            .fontSize(10)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(MemoraTheme.INK_ON_DARK)
-            .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-            .borderRadius(MemoraTheme.RADIUS_PILL)
-            .backgroundColor(MemoraTheme.BG_DARK_GLASS)
-            .position({ x: '68%', y: card.heroHeight - 26 })
-        }
-      }
-      .width('100%')
-      .clip(true)
-
-      Column({ space: 6 }) {
-        Text(card.title)
-          .fontSize(13.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(MemoraTheme.INK_PRIMARY)
-          .lineHeight(19)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-
-        Row() {
-          Row({ space: 5 }) {
-            Column()
-              .width(10)
-              .height(10)
-              .borderRadius(5)
-              .backgroundColor(
-                card.privacy === 'local_only'
-                  ? MemoraTheme.INK_MUTED
-                  : (card.isSharedSpace ? MemoraTheme.ACCENT_MINT : MemoraTheme.INK_PRIMARY)
-              )
-            Text(card.privacy === 'local_only' ? '仅本机' : card.spaceName)
-              .fontSize(11)
-              .fontColor(MemoraTheme.INK_MUTED)
-              .maxLines(1)
-          }
-          Blank()
-          Text(card.updatedAtLabel)
-            .fontSize(11)
-            .fontColor(MemoraTheme.INK_MUTED)
-        }
-        .width('100%')
-      }
-      .width('100%')
-      .padding({ left: 10, right: 10, top: 10, bottom: 11 })
-    }
-    .width('100%')
-    .borderRadius(MemoraTheme.RADIUS_CARD)
-    .backgroundColor(MemoraTheme.BG_CARD)
-    .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
-    .clip(true)
-    .onClick(() => {
-      this.openDetail(card, null);
-    })
-  }
-
-  @Builder
-  private HomeFeedView() {
-    Column() {
-      // 1. Minimal Top Bar: 此刻 | 拾忆 | 共享 + Search Toggle
-      Row() {
-        Row({ space: 4 }) {
-          this.TopTabItem('now', '此刻')
-          this.TopTabItem('feed', '拾忆')
-          this.TopTabItem('shared', '共享')
-        }
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-
-        Button(this.showSearchBar ? '收起' : '问搜')
-          .height(32)
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(MemoraTheme.INK_PRIMARY)
-          .backgroundColor(this.showSearchBar ? MemoraTheme.BG_SUBTLE : Color.Transparent)
-          .borderRadius(MemoraTheme.RADIUS_PILL)
-          .onClick(() => {
-            this.showSearchBar = !this.showSearchBar;
-            if (!this.showSearchBar) {
-              this.searchQuery = '';
-              this.refreshFeed();
-            }
-          })
-      }
-      .width('100%')
-      .padding({ left: 16, right: 12, top: 10, bottom: 6 })
-      .backgroundColor(MemoraTheme.BG_CANVAS)
-
-      // Active Space Scope Chip (when entered from Spaces Hub)
       if (this.selectedSpaceFilterId.length > 0) {
         Row({ space: 8 }) {
           Text(`正在看空间《${this.selectedSpaceFilterName}》`)
@@ -1629,6 +1392,7 @@ struct Index {
             .fontWeight(FontWeight.Medium)
             .fontColor(MemoraTheme.ACCENT_CORAL)
             .onClick(() => {
+              HapticFeedback.lightTap();
               this.selectedSpaceFilterId = '';
               this.selectedSpaceFilterName = '';
               this.refreshFeed();
@@ -1642,60 +1406,21 @@ struct Index {
         .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
       }
 
-      // Natural-Language Smart Search Bar + Quick Question Chips
-      if (this.showSearchBar) {
-        Column({ space: 8 }) {
-          TextInput({
-            placeholder: '直接用人话问：杭州烧烤店叫什么 / 快到期的事 / 车停在哪…',
-            text: this.searchQuery,
-          })
-            .height(42)
-            .fontSize(14)
-            .backgroundColor(MemoraTheme.BG_CARD)
-            .borderRadius(MemoraTheme.RADIUS_PILL)
-            .padding({ left: 16, right: 16 })
-            .border({ width: 0.5, color: MemoraTheme.BORDER_STRONG })
-            .onChange((val: string) => {
-              this.searchQuery = val;
-              this.refreshFeed();
-            })
-
-          Scroll() {
-            Row({ space: 6 }) {
-              ForEach(QUICK_ASK_CHIPS, (q: string) => {
-                Text(q)
-                  .fontSize(11.5)
-                  .fontColor(MemoraTheme.INK_SECONDARY)
-                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                  .borderRadius(MemoraTheme.RADIUS_PILL)
-                  .backgroundColor(MemoraTheme.BG_SUBTLE)
-                  .onClick(() => {
-                    this.searchQuery = q;
-                    this.refreshFeed();
-                  })
-              }, (q: string) => q)
-            }
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .width('100%')
-        }
-        .padding({ left: 14, right: 14, bottom: 8 })
-      }
-
-      // 2. Single-Row Channel Filter Pills
+      // Single-Row Channel Filter Pills
       Scroll() {
         Row({ space: 8 }) {
           ForEach(FILTER_PILLS, (pill: FilterPillItem) => {
             Text(pill.label)
               .fontSize(12.5)
-              .fontWeight(this.activeFilter === pill.key ? FontWeight.Medium : FontWeight.Normal)
+              .fontWeight(this.activeFilter === pill.key ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.activeFilter === pill.key ? MemoraTheme.INK_ON_DARK : MemoraTheme.INK_SECONDARY)
               .padding({ left: 14, right: 14, top: 6, bottom: 6 })
               .borderRadius(MemoraTheme.RADIUS_PILL)
               .backgroundColor(this.activeFilter === pill.key ? MemoraTheme.INK_PRIMARY : MemoraTheme.BG_CARD)
               .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
+              .animation({ duration: 160, curve: Curve.EaseOut })
               .onClick(() => {
+                HapticFeedback.lightTap();
                 this.activeFilter = pill.key;
                 this.refreshFeed();
               })
@@ -1708,7 +1433,6 @@ struct Index {
       .width('100%')
       .margin({ bottom: 10 })
 
-      // 3. Main Feed: Smart Search Direct Answer OR Thin Mind-Reader Strip + 2-Column Masonry Grid
       Scroll() {
         Column({ space: 10 }) {
           if (this.smartSearchAnswer !== null) {
@@ -1727,7 +1451,6 @@ struct Index {
                   .fontColor(MemoraTheme.INK_MUTED)
               }
               .width('100%')
-
               Text(this.smartSearchAnswer.headline)
                 .fontSize(14.5)
                 .fontWeight(FontWeight.Bold)
@@ -1746,11 +1469,7 @@ struct Index {
             .border({ width: 1, color: '#D1FAE5' })
           } else if (this.topRecommendation !== null && this.selectedSpaceFilterId.length === 0) {
             Row({ space: 8 }) {
-              Column()
-                .width(7)
-                .height(7)
-                .borderRadius(4)
-                .backgroundColor(MemoraTheme.ACCENT_MINT)
+              Column().width(7).height(7).borderRadius(4).backgroundColor(MemoraTheme.ACCENT_MINT)
               Text(this.topRecommendation.bannerLabel)
                 .fontSize(12.5)
                 .fontWeight(FontWeight.Medium)
@@ -1758,8 +1477,9 @@ struct Index {
                 .layoutWeight(1)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text('›')
-                .fontSize(16)
+              Text('去此刻 ›')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(MemoraTheme.INK_MUTED)
             }
             .width('100%')
@@ -1767,17 +1487,11 @@ struct Index {
             .borderRadius(12)
             .backgroundColor(MemoraTheme.BG_SUBTLE)
             .onClick(() => {
-              if (this.topRecommendation !== null) {
-                const target: MemoryCard | undefined =
-                  LocalMemoryRepository.getInstance().getMemoryById(this.topRecommendation.targetMemoryId);
-                if (target !== undefined) {
-                  this.openDetail(target, this.topRecommendation);
-                }
-              }
+              this.switchTopTab(0);
             })
           }
 
-          if (this.memories.length === 0) {
+          if (this.leftMemories.length === 0 && this.rightMemories.length === 0) {
             Column({ space: 10 }) {
               Text('当前筛选下还没有记忆')
                 .fontSize(14)
@@ -1789,8 +1503,8 @@ struct Index {
                 .backgroundColor(MemoraTheme.INK_PRIMARY)
                 .borderRadius(MemoraTheme.RADIUS_PILL)
                 .onClick(() => {
+                  HapticFeedback.lightTap();
                   this.activeFilter = 'all';
-                  this.activeTopTab = 'feed';
                   this.selectedSpaceFilterId = '';
                   this.selectedSpaceFilterName = '';
                   this.searchQuery = '';
@@ -1803,15 +1517,25 @@ struct Index {
           } else {
             Row({ space: MemoraTheme.GRID_GAP }) {
               Column({ space: MemoraTheme.GRID_GAP }) {
-                ForEach(this.getLeftColumnMemories(), (card: MemoryCard) => {
-                  this.MasonryCard(card)
+                ForEach(this.leftMemories, (card: MemoryCard) => {
+                  MemoryCardView({
+                    card,
+                    onCardClick: (c: MemoryCard) => {
+                      this.openDetail(c, null);
+                    },
+                  })
                 }, (card: MemoryCard) => `${card.memoryId}_${card.syncVersion}`)
               }
               .layoutWeight(1)
 
               Column({ space: MemoraTheme.GRID_GAP }) {
-                ForEach(this.getRightColumnMemories(), (card: MemoryCard) => {
-                  this.MasonryCard(card)
+                ForEach(this.rightMemories, (card: MemoryCard) => {
+                  MemoryCardView({
+                    card,
+                    onCardClick: (c: MemoryCard) => {
+                      this.openDetail(c, null);
+                    },
+                  })
                 }, (card: MemoryCard) => `${card.memoryId}_${card.syncVersion}`)
               }
               .layoutWeight(1)
@@ -1825,569 +1549,18 @@ struct Index {
       .layoutWeight(1)
       .scrollBar(BarState.Off)
     }
-    .layoutWeight(1)
     .width('100%')
+    .height('100%')
   }
-
-  // ==================== FLAGSHIP SPACES HUB (XIAOHONGSHU x DEWU x APPLE PHOTOS) ====================
-
-  @Builder
-  private SpaceAlbumCard(sp: SpaceItem) {
-    Column() {
-      // Visual Cover Zone
-      Stack({ alignContent: Alignment.TopStart }) {
-        if (LocalMemoryRepository.getInstance().getSpaceCoverCard(sp.spaceId)?.localImageUri.length) {
-          Image(LocalMemoryRepository.getInstance().getSpaceCoverCard(sp.spaceId)!.localImageUri)
-            .width('100%')
-            .height(106)
-            .objectFit(ImageFit.Cover)
-        } else if (sp.spaceId === 'space_dining') {
-          Image($r('app.media.sample_yakiniku'))
-            .width('100%')
-            .height(106)
-            .objectFit(ImageFit.Cover)
-        } else if (sp.spaceId === 'space_home') {
-          Image($r('app.media.sample_desk'))
-            .width('100%')
-            .height(106)
-            .objectFit(ImageFit.Cover)
-        } else {
-          // Clean Dewu editorial monochrome cover for Personal / New shared space
-          Column() {
-            Text(sp.name.slice(0, 2))
-              .fontSize(32)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(sp.spaceType === 'shared' ? '#0D9488' : '#3F434D')
-              .opacity(0.28)
-          }
-          .width('100%')
-          .height(106)
-          .backgroundColor(sp.spaceType === 'shared' ? '#E6F7F5' : '#ECEEF3')
-          .justifyContent(FlexAlign.Center)
-          .alignItems(HorizontalAlign.Center)
-        }
-
-        // Top-left Glass Type Pill
-        Text(sp.spaceType === 'shared' ? `共享 · ${sp.memberCount}人` : '个人空间')
-          .fontSize(10.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(MemoraTheme.INK_ON_DARK)
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .borderRadius(MemoraTheme.RADIUS_PILL)
-          .backgroundColor(sp.spaceType === 'shared' ? '#B3009E90' : MemoraTheme.BG_DARK_GLASS)
-          .margin({ left: 8, top: 8 })
-
-        // Bottom-right Count Pill
-        Text(`${LocalMemoryRepository.getInstance().getSpaceMemoryCount(sp.spaceId)} 条`)
-          .fontSize(10.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(MemoraTheme.INK_ON_DARK)
-          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-          .borderRadius(MemoraTheme.RADIUS_PILL)
-          .backgroundColor(MemoraTheme.BG_DARK_GLASS)
-          .position({ x: '64%', y: 78 })
-      }
-      .width('100%')
-      .height(106)
-      .clip(true)
-
-      // Clean White Album Meta Footer
-      Column({ space: 8 }) {
-        Text(sp.name)
-          .fontSize(15)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(MemoraTheme.INK_PRIMARY)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
-
-        Row() {
-          // Member avatar stack
-          Row() {
-            Column() {
-              Text('我')
-                .fontSize(9.5)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(MemoraTheme.INK_ON_DARK)
-            }
-            .width(20)
-            .height(20)
-            .borderRadius(10)
-            .backgroundColor(MemoraTheme.INK_PRIMARY)
-            .justifyContent(FlexAlign.Center)
-            .alignItems(HorizontalAlign.Center)
-
-            if (sp.spaceType === 'shared') {
-              Column() {
-                Text('TA')
-                  .fontSize(8.5)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(MemoraTheme.INK_ON_DARK)
-              }
-              .width(20)
-              .height(20)
-              .borderRadius(10)
-              .backgroundColor(MemoraTheme.ACCENT_MINT)
-              .border({ width: 1.5, color: MemoraTheme.BG_CARD })
-              .margin({ left: -6 })
-              .justifyContent(FlexAlign.Center)
-              .alignItems(HorizontalAlign.Center)
-            }
-          }
-
-          Blank()
-
-          if (sp.spaceType === 'shared' && sp.inviteCode !== undefined) {
-            Text(`码 ${sp.inviteCode}`)
-              .fontSize(10.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(MemoraTheme.INK_SECONDARY)
-              .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-              .borderRadius(MemoraTheme.RADIUS_PILL)
-              .backgroundColor(MemoraTheme.BG_SUBTLE)
-              .onClick(async () => {
-                await NativeKitsService.copyToClipboard(sp.inviteCode!);
-                promptAction.showToast({ message: `已复制空间邀请码：${sp.inviteCode}` });
-              })
-          } else {
-            Text('默认')
-              .fontSize(11)
-              .fontColor(MemoraTheme.INK_MUTED)
-          }
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-      }
-      .width('100%')
-      .padding({ left: 12, right: 12, top: 10, bottom: 12 })
-    }
-    .width('100%')
-    .borderRadius(16)
-    .backgroundColor(MemoraTheme.BG_CARD)
-    .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
-    .clip(true)
-    .onClick(() => {
-      this.selectedSpaceFilterId = sp.spaceId;
-      this.selectedSpaceFilterName = sp.name;
-      this.activeTopTab = 'feed';
-      this.activeFilter = 'all';
-      this.activeBottomTab = 'home';
-      this.refreshFeed();
-    })
-  }
-
-  @Builder
-  private SpacesHubView() {
-    Column() {
-      // 1. Clean Flagship Top Navigation Bar
-      Row() {
-        Text('空间')
-          .fontSize(22)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(MemoraTheme.INK_PRIMARY)
-        Blank()
-        Button('+ 新建 / 加入')
-          .height(34)
-          .fontSize(12.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(MemoraTheme.INK_ON_DARK)
-          .backgroundColor(MemoraTheme.INK_PRIMARY)
-          .borderRadius(MemoraTheme.RADIUS_PILL)
-          .onClick(() => {
-            this.spaceModalTab = 'create';
-            this.showCreateJoinSheet = true;
-          })
-          .bindSheet($$this.showCreateJoinSheet, this.CreateJoinSpaceSheet(), {
-            detents: [SheetSize.MEDIUM],
-            preferType: SheetType.BOTTOM,
-            showClose: false,
-            backgroundColor: MemoraTheme.BG_CARD,
-            dragBar: true,
-          })
-      }
-      .width('100%')
-      .padding({ left: 18, right: 16, top: 14, bottom: 10 })
-      .backgroundColor(MemoraTheme.BG_CANVAS)
-
-      Scroll() {
-        Column({ space: 18 }) {
-          // 2. Profile & Cloud Sync Hero Card (Dewu / Apple Style)
-          Column({ space: 16 }) {
-            Row({ space: 14 }) {
-              // Carbon-black Avatar Circle with Subtle Mint Online Ring
-              Stack({ alignContent: Alignment.BottomEnd }) {
-                Image($r('app.media.app_icon'))
-                  .width(54)
-                  .height(54)
-                  .borderRadius(16)
-                  .objectFit(ImageFit.Cover)
-                Column()
-                  .width(14)
-                  .height(14)
-                  .borderRadius(7)
-                  .backgroundColor(this.isLoggedIn ? MemoraTheme.ACCENT_MINT : '#CBD5E1')
-                  .border({ width: 2.5, color: MemoraTheme.BG_CARD })
-              }
-
-              Column({ space: 4 }) {
-                Text(this.isLoggedIn ? '拾忆云端账户' : '本机体验模式')
-                  .fontSize(17)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(MemoraTheme.INK_PRIMARY)
-                Text(
-                  this.isLoggedIn
-                    ? `AWS Aurora DSQL · ${AppConfig.AWS_REGION} 实时同步`
-                    : '登录同步共享空间、多端备份与位置推送'
-                )
-                  .fontSize(12)
-                  .fontColor(MemoraTheme.INK_MUTED)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-
-              Button(this.isLoggedIn ? '账号 ›' : '去登录')
-                .height(34)
-                .fontSize(12.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.isLoggedIn ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_ON_DARK)
-                .backgroundColor(this.isLoggedIn ? MemoraTheme.BG_SUBTLE : MemoraTheme.INK_PRIMARY)
-                .borderRadius(MemoraTheme.RADIUS_PILL)
-                .onClick(() => {
-                  this.showAccountSheet = true;
-                })
-                .bindSheet($$this.showAccountSheet, this.AccountLoginSheet(), {
-                  detents: [SheetSize.MEDIUM, SheetSize.LARGE],
-                  preferType: SheetType.BOTTOM,
-                  showClose: false,
-                  backgroundColor: MemoraTheme.BG_CARD,
-                  dragBar: true,
-                })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-
-            Divider().color(MemoraTheme.BORDER_HAIRLINE)
-
-            // 3-Column Live Metrics Strip
-            Row() {
-              Column({ space: 3 }) {
-                Text(`${LocalMemoryRepository.getInstance().getActiveMemories().length}`)
-                  .fontSize(20)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(MemoraTheme.INK_PRIMARY)
-                Text('有效记忆')
-                  .fontSize(11.5)
-                  .fontColor(MemoraTheme.INK_MUTED)
-              }
-              .layoutWeight(1)
-              .onClick(() => {
-                this.selectedSpaceFilterId = '';
-                this.selectedSpaceFilterName = '';
-                this.activeFilter = 'all';
-                this.activeBottomTab = 'home';
-                this.refreshFeed();
-              })
-
-              Column()
-                .width(0.5)
-                .height(26)
-                .backgroundColor(MemoraTheme.BORDER_HAIRLINE)
-
-              Column({ space: 3 }) {
-                Text(`${this.spaces.length}`)
-                  .fontSize(20)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(MemoraTheme.INK_PRIMARY)
-                Text('协作空间')
-                  .fontSize(11.5)
-                  .fontColor(MemoraTheme.INK_MUTED)
-              }
-              .layoutWeight(1)
-
-              Column()
-                .width(0.5)
-                .height(26)
-                .backgroundColor(MemoraTheme.BORDER_HAIRLINE)
-
-              Column({ space: 3 }) {
-                Text(`${LocalMemoryRepository.getInstance().getLocatedMemoryCount()}`)
-                  .fontSize(20)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(MemoraTheme.ACCENT_MINT)
-                Text('已关联地点')
-                  .fontSize(11.5)
-                  .fontColor(MemoraTheme.INK_MUTED)
-              }
-              .layoutWeight(1)
-              .onClick(() => {
-                this.activeFilter = 'nearby';
-                this.activeBottomTab = 'home';
-                this.refreshFeed();
-              })
-            }
-            .width('100%')
-          }
-          .width('100%')
-          .padding(16)
-          .borderRadius(18)
-          .backgroundColor(MemoraTheme.BG_CARD)
-          .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
-
-          // 3. Visual Spaces Album Section (2-Column Grid)
-          Column({ space: 12 }) {
-            Row() {
-              Text('我的空间专辑')
-                .fontSize(16)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(MemoraTheme.INK_PRIMARY)
-              Blank()
-              Text('邀请码加入 ›')
-                .fontSize(12.5)
-                .fontColor(MemoraTheme.INK_SECONDARY)
-                .onClick(() => {
-                  this.spaceModalTab = 'join';
-                  this.showCreateJoinSheet = true;
-                })
-            }
-            .width('100%')
-
-            Row({ space: 12 }) {
-              Column({ space: 12 }) {
-                ForEach(this.getLeftSpaces(), (sp: SpaceItem) => {
-                  this.SpaceAlbumCard(sp)
-                }, (sp: SpaceItem) => `${sp.spaceId}_${sp.syncVersion}`)
-              }
-              .layoutWeight(1)
-
-              Column({ space: 12 }) {
-                ForEach(this.getRightSpaces(), (sp: SpaceItem) => {
-                  this.SpaceAlbumCard(sp)
-                }, (sp: SpaceItem) => `${sp.spaceId}_${sp.syncVersion}`)
-
-                // Xiaohongshu-style "+ Create Shared Space" Card Tile
-                Column({ space: 6 }) {
-                  Text('+')
-                    .fontSize(26)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(MemoraTheme.INK_SECONDARY)
-                  Text('新建共享空间')
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(MemoraTheme.INK_SECONDARY)
-                  Text('和家人朋友一起存')
-                    .fontSize(11)
-                    .fontColor(MemoraTheme.INK_MUTED)
-                }
-                .width('100%')
-                .height(166)
-                .borderRadius(16)
-                .backgroundColor(MemoraTheme.BG_CARD)
-                .border({ width: 1, style: BorderStyle.Dashed, color: MemoraTheme.BORDER_STRONG })
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-                .onClick(() => {
-                  this.spaceModalTab = 'create';
-                  this.showCreateJoinSheet = true;
-                })
-              }
-              .layoutWeight(1)
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Top)
-          }
-          .width('100%')
-
-          // 4. Clean Grouped Settings Card (Apple / WeChat / Dewu Minimalism)
-          Column({ space: 8 }) {
-            Text('安全与智能能力')
-              .fontSize(14)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(MemoraTheme.INK_SECONDARY)
-              .width('100%')
-
-            Column() {
-              // Row 1: Local Private Vault
-              Row({ space: 12 }) {
-                Column() {
-                  Text('密')
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(MemoraTheme.INK_PRIMARY)
-                }
-                .width(34)
-                .height(34)
-                .borderRadius(10)
-                .backgroundColor(MemoraTheme.BG_SUBTLE)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-
-                Column({ space: 2 }) {
-                  Text('本地私密舱')
-                    .fontSize(14.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(MemoraTheme.INK_PRIMARY)
-                  Text('身份证、验证码仅存本机，绝不上云')
-                    .fontSize(11.5)
-                    .fontColor(MemoraTheme.INK_MUTED)
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-
-                Text(`${LocalMemoryRepository.getInstance().getPrivateMemoryCount()} 条 ›`)
-                  .fontSize(12.5)
-                  .fontColor(MemoraTheme.INK_MUTED)
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 14, bottom: 14 })
-              .onClick(() => {
-                this.activeFilter = 'private';
-                this.selectedSpaceFilterId = '';
-                this.activeBottomTab = 'home';
-                this.refreshFeed();
-              })
-
-              Divider().color(MemoraTheme.BORDER_HAIRLINE).margin({ left: 60 })
-
-              // Row 2: AI Understanding & BYOK Key (opens dedicated BYOK Sheet)
-              Row({ space: 12 }) {
-                Column() {
-                  Text('AI')
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(MemoraTheme.ACCENT_MINT)
-                }
-                .width(34)
-                .height(34)
-                .borderRadius(10)
-                .backgroundColor(MemoraTheme.ACCENT_MINT_SOFT)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-
-                Column({ space: 2 }) {
-                  Text('AI 理解与自带 Key (BYOK)')
-                    .fontSize(14.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(MemoraTheme.INK_PRIMARY)
-                  Text(
-                    this.hasSavedByokKey
-                      ? `已加密存储 · ${this.byokModelName}`
-                      : 'AssetStoreKit 硬件加密 · 当前使用免费原型通道'
-                  )
-                    .fontSize(11.5)
-                    .fontColor(MemoraTheme.INK_MUTED)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-
-                Text(this.hasSavedByokKey ? '已配置 ›' : '配置 ›')
-                  .fontSize(12.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.hasSavedByokKey ? MemoraTheme.ACCENT_MINT : MemoraTheme.INK_SECONDARY)
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 14, bottom: 14 })
-              .onClick(() => {
-                this.showByokSheet = true;
-              })
-              .bindSheet($$this.showByokSheet, this.ByokConfigSheet(), {
-                detents: [SheetSize.MEDIUM],
-                preferType: SheetType.BOTTOM,
-                showClose: false,
-                backgroundColor: MemoraTheme.BG_CARD,
-                dragBar: true,
-              })
-
-              Divider().color(MemoraTheme.BORDER_HAIRLINE).margin({ left: 60 })
-
-              // Row 3: Photo EXIF GPS & Geofence Radar
-              Row({ space: 12 }) {
-                Column() {
-                  Text('位')
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor('#2563EB')
-                }
-                .width(34)
-                .height(34)
-                .borderRadius(10)
-                .backgroundColor('#EFF6FF')
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-
-                Column({ space: 2 }) {
-                  Text('照片 EXIF 定位与商圈围栏')
-                    .fontSize(14.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(MemoraTheme.INK_PRIMARY)
-                  Text(`当前感知：${this.currentGpsLabel}（点此刷新）`)
-                    .fontSize(11.5)
-                    .fontColor(MemoraTheme.INK_MUTED)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-
-                Text('刷新 ›')
-                  .fontSize(12.5)
-                  .fontColor(MemoraTheme.INK_SECONDARY)
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 14, bottom: 14 })
-              .onClick(() => {
-                this.refreshCurrentGps(true);
-              })
-            }
-            .width('100%')
-            .borderRadius(16)
-            .backgroundColor(MemoraTheme.BG_CARD)
-            .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
-          }
-          .width('100%')
-        }
-        .padding({ left: 16, right: 16, top: 4, bottom: 28 })
-      }
-      .layoutWeight(1)
-      .scrollBar(BarState.Off)
-    }
-    .layoutWeight(1)
-    .width('100%')
-  }
-
-  // ==================== CAPTURE SHEET (PHOTO EXIF GPS + AI GHOST SUGGESTION + SIRI VOICE) ====================
 
   @Builder
   private SiriVoiceWaveIndicator() {
     Row({ space: 5 }) {
-      Column()
-        .width(4)
-        .height(this.wavePhase % 2 === 0 ? 18 : 10)
-        .borderRadius(2)
-        .backgroundColor('#FF3B5C')
-      Column()
-        .width(4)
-        .height(this.wavePhase === 1 ? 26 : 14)
-        .borderRadius(2)
-        .backgroundColor('#A855F7')
-      Column()
-        .width(4)
-        .height(this.wavePhase === 2 ? 28 : 16)
-        .borderRadius(2)
-        .backgroundColor('#00B8A9')
-      Column()
-        .width(4)
-        .height(this.wavePhase === 3 ? 22 : 12)
-        .borderRadius(2)
-        .backgroundColor('#3B82F6')
-      Column()
-        .width(4)
-        .height(this.wavePhase % 2 === 1 ? 18 : 10)
-        .borderRadius(2)
-        .backgroundColor('#FF3B5C')
+      Column().width(4).height(this.wavePhase % 2 === 0 ? 18 : 10).borderRadius(2).backgroundColor('#FF3B5C')
+      Column().width(4).height(this.wavePhase === 1 ? 26 : 14).borderRadius(2).backgroundColor('#A855F7')
+      Column().width(4).height(this.wavePhase === 2 ? 28 : 16).borderRadius(2).backgroundColor('#00B8A9')
+      Column().width(4).height(this.wavePhase === 3 ? 22 : 12).borderRadius(2).backgroundColor('#3B82F6')
+      Column().width(4).height(this.wavePhase % 2 === 1 ? 18 : 10).borderRadius(2).backgroundColor('#FF3B5C')
     }
     .height(30)
     .alignItems(VerticalAlign.Center)
@@ -2397,29 +1570,14 @@ struct Index {
   private CaptureSheetContent() {
     Scroll() {
       Column({ space: 12 }) {
-        // 1. Smart Visual Preview Card (Local Photo OR AI Auto-Fetched Web Cover OR App Icon)
+        // 1. Visual Preview Card + PhotoViewPicker
         Row({ space: 12 }) {
           if (this.capturedFileUri.length > 0) {
-            Image(this.capturedFileUri)
-              .width(58)
-              .height(58)
-              .borderRadius(12)
-              .objectFit(ImageFit.Cover)
-          } else if (
-            this.aiDraft?.remoteCoverImageUrl !== undefined &&
-            this.aiDraft.remoteCoverImageUrl.length > 0
-          ) {
-            Image(this.aiDraft.remoteCoverImageUrl)
-              .width(58)
-              .height(58)
-              .borderRadius(12)
-              .objectFit(ImageFit.Cover)
+            Image(this.capturedFileUri).width(58).height(58).borderRadius(12).objectFit(ImageFit.Cover)
+          } else if (this.aiDraft?.remoteCoverImageUrl !== undefined && this.aiDraft.remoteCoverImageUrl.length > 0) {
+            Image(this.aiDraft.remoteCoverImageUrl).width(58).height(58).borderRadius(12).objectFit(ImageFit.Cover)
           } else {
-            Image($r('app.media.app_icon'))
-              .width(58)
-              .height(58)
-              .borderRadius(12)
-              .objectFit(ImageFit.Cover)
+            Image($r('app.media.app_icon')).width(58).height(58).borderRadius(12).objectFit(ImageFit.Cover)
           }
 
           Column({ space: 4 }) {
@@ -2430,21 +1588,13 @@ struct Index {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             Row({ space: 6 }) {
-              Column()
-                .width(7)
-                .height(7)
-                .borderRadius(4)
-                .backgroundColor(MemoraTheme.ACCENT_MINT)
+              Column().width(7).height(7).borderRadius(4).backgroundColor(MemoraTheme.ACCENT_MINT)
               Text(
-                this.capturedFileUri.length > 0
-                  ? (this.captureLocation?.source === 'photo_exif'
-                      ? '已读取照片 EXIF 定位 + 端侧 OCR'
-                      : '已存沙箱 · 端侧 OCR & AI 已就绪')
-                  : (this.aiDraft?.imageSourceLabel !== undefined
-                      ? `${this.aiDraft.imageSourceLabel} · 已自动匹配视觉封面`
-                      : (this.isAiAnalyzing
-                          ? 'AI 正在理解动机并为你找配图…'
-                          : '说出店名或想法，自动关联照片或联网配图'))
+                this.isAiAnalyzing
+                  ? 'AI 正在融合画面、位置与时间理解动机…'
+                  : (this.capturedFileUri.length > 0
+                      ? '已存沙箱 · 支持多模态看图 + EXIF 地标'
+                      : '直接按住说话即可，或点右侧选图')
               )
                 .fontSize(11.5)
                 .fontColor(MemoraTheme.INK_SECONDARY)
@@ -2471,7 +1621,7 @@ struct Index {
         .borderRadius(14)
         .backgroundColor(MemoraTheme.BG_CANVAS)
 
-        // 2. Photo EXIF Scenic Landmark + Shooting Time Association Card
+        // 2. Photo EXIF Landmark + Time + 1-Tap Switcher
         Column({ space: 8 }) {
           Row({ space: 8 }) {
             if (this.captureLocation !== null) {
@@ -2511,10 +1661,6 @@ struct Index {
                     .fontColor(MemoraTheme.INK_MUTED)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                } else if (this.captureNearbyCount > 0) {
-                  Text(`自动关联附近 ${this.captureNearbyCount} 条记忆`)
-                    .fontSize(11)
-                    .fontColor(MemoraTheme.ACCENT_MINT)
                 }
               }
               .alignItems(HorizontalAlign.Start)
@@ -2535,12 +1681,10 @@ struct Index {
           }
           .width('100%')
 
-          // Photo EXIF Shooting Time + Holiday Tag
           if (this.capturedPhotoTakenLabel.length > 0 || this.capturedPhotoTakenAt.length > 0) {
             Row({ space: 6 }) {
               Text('拍摄时间')
                 .fontSize(10.5)
-                .fontWeight(FontWeight.Medium)
                 .fontColor(MemoraTheme.INK_SECONDARY)
                 .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                 .borderRadius(MemoraTheme.RADIUS_PILL)
@@ -2552,32 +1696,20 @@ struct Index {
             .width('100%')
           }
 
-          // 1-Tap Nearby Scenic Landmark Switcher Chips (when multiple POIs are adjacent)
           if (this.nearbyLandmarkChoices.length > 1) {
             Scroll() {
               Row({ space: 6 }) {
-                Text('附近地标:')
-                  .fontSize(11)
-                  .fontColor(MemoraTheme.INK_MUTED)
+                Text('附近地标:').fontSize(11).fontColor(MemoraTheme.INK_MUTED)
                 ForEach(this.nearbyLandmarkChoices, (poiName: string) => {
                   Text(poiName)
                     .fontSize(11)
-                    .fontWeight(
-                      this.captureLocation?.locationName === poiName ? FontWeight.Bold : FontWeight.Normal
-                    )
-                    .fontColor(
-                      this.captureLocation?.locationName === poiName
-                        ? MemoraTheme.INK_ON_DARK
-                        : MemoraTheme.INK_SECONDARY
-                    )
+                    .fontWeight(this.captureLocation?.locationName === poiName ? FontWeight.Bold : FontWeight.Normal)
+                    .fontColor(this.captureLocation?.locationName === poiName ? MemoraTheme.INK_ON_DARK : MemoraTheme.INK_SECONDARY)
                     .padding({ left: 9, right: 9, top: 4, bottom: 4 })
                     .borderRadius(MemoraTheme.RADIUS_PILL)
-                    .backgroundColor(
-                      this.captureLocation?.locationName === poiName
-                        ? MemoraTheme.INK_PRIMARY
-                        : MemoraTheme.BG_CARD
-                    )
+                    .backgroundColor(this.captureLocation?.locationName === poiName ? MemoraTheme.INK_PRIMARY : MemoraTheme.BG_CARD)
                     .onClick(() => {
+                      HapticFeedback.lightTap();
                       if (this.captureLocation !== null) {
                         this.captureLocation = {
                           locationName: poiName,
@@ -2609,7 +1741,7 @@ struct Index {
         .borderRadius(12)
         .backgroundColor(MemoraTheme.BG_CANVAS)
 
-        // 3. AI Ghost Suggestion Card ("隐输入"：AI 读懂图 + 话，猜测你要干嘛，一键采纳或直接点完成生效)
+        // 3. AI Ghost Suggestion Card
         if (this.aiDraft !== null && !this.dismissAiGhost) {
           Column({ space: 8 }) {
             Row({ space: 6 }) {
@@ -2621,7 +1753,7 @@ struct Index {
                 .borderRadius(MemoraTheme.RADIUS_PILL)
                 .backgroundColor('#EDE9FE')
               Blank()
-              Text(this.isAiAnalyzing ? 'AI 深度理解中…' : this.aiDraft.sourceBadge)
+              Text(this.isAiAnalyzing ? '多模态理解中…' : this.aiDraft.sourceBadge)
                 .fontSize(10.5)
                 .fontColor(MemoraTheme.INK_MUTED)
             }
@@ -2633,33 +1765,18 @@ struct Index {
               .lineHeight(18)
               .width('100%')
 
-            if (this.aiDraft.matchedRecentMemoryTitle !== undefined) {
-              Text(`已自动关联刚存记忆：《${this.aiDraft.matchedRecentMemoryTitle}》`)
-                .fontSize(11.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(MemoraTheme.ACCENT_MINT)
-                .width('100%')
-            } else if (this.aiDraft.remoteCoverImageUrl !== undefined) {
-              Text('未选图 · 已根据你说的店名/内容自动联网配图')
-                .fontSize(11.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#2563EB')
-                .width('100%')
-            }
-
             Row({ space: 8 }) {
               if (this.captureVoiceText.trim().length === 0) {
                 Button('采纳填入文本框')
                   .height(30)
                   .fontSize(11.5)
-                  .fontWeight(FontWeight.Medium)
                   .fontColor(MemoraTheme.INK_ON_DARK)
                   .backgroundColor(MemoraTheme.INK_PRIMARY)
                   .borderRadius(MemoraTheme.RADIUS_PILL)
                   .onClick(() => {
+                    HapticFeedback.lightTap();
                     if (this.aiDraft !== null) {
                       this.captureVoiceText = this.aiDraft.suggestedNote;
-                      promptAction.showToast({ message: '已填入，可继续修改或直接保存' });
                     }
                   })
               }
@@ -2682,7 +1799,7 @@ struct Index {
           .border({ width: 1, color: '#E9E5FF' })
         }
 
-        // 4. Siri-style Live Voice Banner when holding button
+        // 4. Live Voice Banner
         if (this.isListeningVoice) {
           Row({ space: 12 }) {
             this.SiriVoiceWaveIndicator()
@@ -2691,15 +1808,10 @@ struct Index {
                 .fontSize(13)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(MemoraTheme.INK_PRIMARY)
-              Text(
-                this.voiceLiveInterim.length > 0
-                  ? this.voiceLiveInterim
-                  : '说一句如“停在B2-086车位”或“带爸妈周末来吃”'
-              )
+              Text(this.voiceLiveInterim.length > 0 ? this.voiceLiveInterim : '直接说一句备注即可')
                 .fontSize(12)
                 .fontColor(MemoraTheme.INK_SECONDARY)
                 .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
@@ -2708,16 +1820,15 @@ struct Index {
           .padding({ left: 14, right: 14, top: 10, bottom: 10 })
           .borderRadius(14)
           .backgroundColor('#F4F0FF')
-          .border({ width: 1, color: '#DDD6FE' })
         }
 
-        // 5. Large Editable Voice/Text Input (Placeholder dynamically mirrors AI ghost guess!)
+        // 5. Editable Voice/Text Area
         TextArea({
           text: this.captureVoiceText,
           placeholder:
             this.aiDraft !== null
               ? `不说话直接点「完成」将自动采用：${this.aiDraft.suggestedNote}`
-              : '按住下方按钮说一句话，松开后直接填在这里（也可留空让 AI 猜）…',
+              : '按住下方按钮说一句话，松开后直接填在这里…',
         })
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
@@ -2734,22 +1845,19 @@ struct Index {
             }
           })
 
-        // 6. Quick Target Space Pills (Auto-selected by AI, 1-tap override)
+        // 6. Space Selector Pills
         Scroll() {
           Row({ space: 8 }) {
             ForEach(this.spaces, (sp: SpaceItem) => {
               Text(sp.spaceType === 'shared' ? `共享 · ${sp.name}` : sp.name)
                 .fontSize(12)
                 .fontWeight(this.captureSpaceId === sp.spaceId ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(
-                  this.captureSpaceId === sp.spaceId ? MemoraTheme.INK_ON_DARK : MemoraTheme.INK_SECONDARY
-                )
+                .fontColor(this.captureSpaceId === sp.spaceId ? MemoraTheme.INK_ON_DARK : MemoraTheme.INK_SECONDARY)
                 .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                 .borderRadius(MemoraTheme.RADIUS_PILL)
-                .backgroundColor(
-                  this.captureSpaceId === sp.spaceId ? MemoraTheme.INK_PRIMARY : MemoraTheme.BG_SUBTLE
-                )
+                .backgroundColor(this.captureSpaceId === sp.spaceId ? MemoraTheme.INK_PRIMARY : MemoraTheme.BG_SUBTLE)
                 .onClick(() => {
+                  HapticFeedback.lightTap();
                   this.captureSpaceId = sp.spaceId;
                 })
             }, (sp: SpaceItem) => sp.spaceId)
@@ -2773,20 +1881,14 @@ struct Index {
         }
         .width('100%')
 
-        // 8. Siri-Style Press-and-Hold Pill + Done Button
+        // 8. Siri Press-Hold + Done Bar
         Row({ space: 10 }) {
           Row({ space: 8 }) {
             if (this.isListeningVoice) {
               this.SiriVoiceWaveIndicator()
-              Text('松开结束')
-                .fontSize(15)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(MemoraTheme.INK_ON_DARK)
+              Text('松开结束').fontSize(15).fontWeight(FontWeight.Bold).fontColor(MemoraTheme.INK_ON_DARK)
             } else {
-              Text('按住说话 · 松开即填入')
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(MemoraTheme.INK_ON_DARK)
+              Text('按住说话 · 松开即填入').fontSize(15).fontWeight(FontWeight.Medium).fontColor(MemoraTheme.INK_ON_DARK)
             }
           }
           .layoutWeight(1)
@@ -2823,523 +1925,68 @@ struct Index {
     .backgroundColor(MemoraTheme.BG_CARD)
   }
 
-  // ==================== FOCUSED MODAL SHEETS FOR SPACES HUB ====================
-
   @Builder
-  private CreateJoinSpaceSheet() {
-    Column({ space: 16 }) {
-      // Clean Segmented Switcher
-      Row({ space: 6 }) {
-        Button('新建共享空间')
-          .layoutWeight(1)
-          .height(38)
-          .fontSize(13.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.spaceModalTab === 'create' ? MemoraTheme.INK_ON_DARK : MemoraTheme.INK_SECONDARY)
-          .backgroundColor(this.spaceModalTab === 'create' ? MemoraTheme.INK_PRIMARY : MemoraTheme.BG_SUBTLE)
-          .borderRadius(10)
-          .onClick(() => {
-            this.spaceModalTab = 'create';
-          })
-        Button('邀请码加入')
-          .layoutWeight(1)
-          .height(38)
-          .fontSize(13.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.spaceModalTab === 'join' ? MemoraTheme.INK_ON_DARK : MemoraTheme.INK_SECONDARY)
-          .backgroundColor(this.spaceModalTab === 'join' ? MemoraTheme.INK_PRIMARY : MemoraTheme.BG_SUBTLE)
-          .borderRadius(10)
-          .onClick(() => {
-            this.spaceModalTab = 'join';
-          })
-      }
-      .width('100%')
-
-      if (this.spaceModalTab === 'create') {
-        Column({ space: 12 }) {
-          Text('和家人、伴侣或朋友共用一个空间，截图与地点自动同步。')
-            .fontSize(13)
-            .fontColor(MemoraTheme.INK_SECONDARY)
-            .width('100%')
-          TextInput({ placeholder: '空间名称，如：周末探店 / 云南旅行 / 装修灵感', text: this.newSpaceNameInput })
-            .height(46)
-            .fontSize(15)
-            .backgroundColor(MemoraTheme.BG_CANVAS)
-            .borderRadius(12)
-            .padding({ left: 14, right: 14 })
-            .onChange((v: string) => {
-              this.newSpaceNameInput = v;
-            })
-          Button('创建并复制邀请码')
-            .width('100%')
-            .height(46)
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(MemoraTheme.INK_ON_DARK)
-            .backgroundColor(MemoraTheme.INK_PRIMARY)
-            .borderRadius(MemoraTheme.RADIUS_PILL)
-            .onClick(() => {
-              this.handleCreateSharedSpace();
-            })
-        }
-        .width('100%')
-      } else {
-        Column({ space: 12 }) {
-          Text('输入朋友分享给你的 8 位空间邀请码即可加入协作。')
-            .fontSize(13)
-            .fontColor(MemoraTheme.INK_SECONDARY)
-            .width('100%')
-          TextInput({ placeholder: '输入邀请码（如 MEMORA88）', text: this.joinInviteCodeInput })
-            .height(46)
-            .fontSize(15)
-            .backgroundColor(MemoraTheme.BG_CANVAS)
-            .borderRadius(12)
-            .padding({ left: 14, right: 14 })
-            .onChange((v: string) => {
-              this.joinInviteCodeInput = v;
-            })
-          Button('立即加入空间')
-            .width('100%')
-            .height(46)
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(MemoraTheme.INK_ON_DARK)
-            .backgroundColor(MemoraTheme.INK_PRIMARY)
-            .borderRadius(MemoraTheme.RADIUS_PILL)
-            .onClick(() => {
-              this.handleJoinSharedSpace();
-            })
-        }
-        .width('100%')
-      }
-    }
-    .width('100%')
-    .padding({ left: 20, right: 20, top: 8, bottom: 28 })
-    .backgroundColor(MemoraTheme.BG_CARD)
+  private RankedRecallSheetWrapper() {
+    RankedRecallModal({
+      recallQueryText: this.recallQueryText,
+      recallResult: this.recallResult,
+      onSelectCard: (card: MemoryCard, peerIds: string[]) => {
+        this.showRecallSheet = false;
+        this.openDetail(card, null, this.recallQueryText, peerIds);
+      },
+      onSwitchToSave: (txt: string) => {
+        this.showRecallSheet = false;
+        this.executeGlobalOrbIntent(txt, 'save');
+      },
+    })
   }
 
   @Builder
-  private AccountLoginSheet() {
-    Column({ space: 16 }) {
-      Column({ space: 4 }) {
-        Text(this.isLoggedIn ? '已连接拾忆云端服务' : '登录拾忆云同步')
-          .fontSize(18)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(MemoraTheme.INK_PRIMARY)
-        Text(
-          this.isLoggedIn
-            ? `AWS Aurora DSQL & 私有 S3（${AppConfig.AWS_REGION}）`
-            : '开启多端云同步、共享空间协作与位置主动提醒'
-        )
-          .fontSize(12.5)
-          .fontColor(MemoraTheme.INK_MUTED)
-      }
-      .alignItems(HorizontalAlign.Start)
-      .width('100%')
-
-      if (this.isLoggedIn) {
-        Button('退出云端登录（保留本机记忆）')
-          .width('100%')
-          .height(46)
-          .fontSize(14.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(MemoraTheme.ACCENT_CORAL)
-          .backgroundColor(MemoraTheme.ACCENT_CORAL_SOFT)
-          .borderRadius(MemoraTheme.RADIUS_PILL)
-          .onClick(() => {
-            this.handleHuaweiLogin();
-          })
-      } else {
-        // Hero Huawei ID Login Button
-        Button('华为账号一键登录')
-          .width('100%')
-          .height(48)
-          .fontSize(15)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(MemoraTheme.INK_ON_DARK)
-          .backgroundColor('#CE0E2D')
-          .borderRadius(MemoraTheme.RADIUS_PILL)
-          .onClick(() => {
-            this.handleHuaweiLogin();
-          })
-
-        Row({ space: 10 }) {
-          Divider().layoutWeight(1).color(MemoraTheme.BORDER_HAIRLINE)
-          Text('或手机号验证码登录')
-            .fontSize(11.5)
-            .fontColor(MemoraTheme.INK_MUTED)
-          Divider().layoutWeight(1).color(MemoraTheme.BORDER_HAIRLINE)
-        }
-        .width('100%')
-
-        Column({ space: 10 }) {
-          Row({ space: 8 }) {
-            TextInput({ placeholder: '手机号如 +8613800138000', text: this.smsPhoneInput })
-              .layoutWeight(1)
-              .height(44)
-              .fontSize(14)
-              .backgroundColor(MemoraTheme.BG_CANVAS)
-              .borderRadius(12)
-              .padding({ left: 12, right: 12 })
-              .onChange((v: string) => {
-                this.smsPhoneInput = v;
-              })
-
-            Button(
-              this.isSendingSms
-                ? '发送中…'
-                : (this.smsCooldown > 0 ? `${this.smsCooldown}s 后重发` : '发验证码')
-            )
-              .height(44)
-              .fontSize(12.5)
-              .enabled(this.smsCooldown === 0 && !this.isSendingSms)
-              .fontColor(
-                this.smsCooldown > 0 || this.isSendingSms
-                  ? '#9CA3AF'
-                  : MemoraTheme.INK_PRIMARY
-              )
-              .backgroundColor(
-                this.smsCooldown > 0 || this.isSendingSms
-                  ? '#E5E7EB'
-                  : MemoraTheme.BG_CARD
-              )
-              .border({
-                width: 1,
-                color: this.smsCooldown > 0 || this.isSendingSms ? '#E5E7EB' : MemoraTheme.BORDER_STRONG,
-              })
-              .borderRadius(12)
-              .onClick(() => {
-                this.handleSendSmsOtp();
-              })
-          }
-          .width('100%')
-
-          Row({ space: 8 }) {
-            TextInput({ placeholder: '输入 6 位验证码', text: this.smsCodeInput })
-              .layoutWeight(1)
-              .height(44)
-              .fontSize(14)
-              .backgroundColor(MemoraTheme.BG_CANVAS)
-              .borderRadius(12)
-              .padding({ left: 12, right: 12 })
-              .onChange((v: string) => {
-                this.smsCodeInput = v;
-              })
-
-            Button(this.isVerifyingSms ? '登录中…' : '验证登录')
-              .height(44)
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .enabled(!this.isVerifyingSms)
-              .fontColor(MemoraTheme.INK_ON_DARK)
-              .backgroundColor(this.isVerifyingSms ? '#9CA3AF' : MemoraTheme.INK_PRIMARY)
-              .borderRadius(12)
-              .onClick(() => {
-                this.handleVerifySmsOtp();
-              })
-          }
-          .width('100%')
-        }
-        .width('100%')
-      }
-    }
-    .width('100%')
-    .padding({ left: 20, right: 20, top: 8, bottom: 28 })
-    .backgroundColor(MemoraTheme.BG_CARD)
+  private CreateJoinSheetWrapper() {
+    CreateJoinSpaceModal({
+      spaceModalTab: $spaceModalTab,
+      newSpaceNameInput: $newSpaceNameInput,
+      joinInviteCodeInput: $joinInviteCodeInput,
+      onCreateSpace: () => {
+        this.handleCreateSharedSpace();
+      },
+      onJoinSpace: () => {
+        this.handleJoinSharedSpace();
+      },
+    })
   }
 
   @Builder
-  private ByokConfigSheet() {
-    Column({ space: 12 }) {
-      Column({ space: 3 }) {
-        Text('自带 AI 密钥 (BYOK)')
-          .fontSize(17)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(MemoraTheme.INK_PRIMARY)
-        Text('密钥仅加密存在本机鸿蒙 AssetStoreKit，端侧直连模型，永不经过拾忆服务器。')
-          .fontSize(12)
-          .fontColor(MemoraTheme.INK_MUTED)
-          .lineHeight(17)
-      }
-      .alignItems(HorizontalAlign.Start)
-      .width('100%')
-
-      TextInput({ placeholder: 'HTTPS 接口地址（如 OpenRouter）', text: this.byokBaseUrl })
-        .height(42)
-        .fontSize(13.5)
-        .backgroundColor(MemoraTheme.BG_CANVAS)
-        .borderRadius(12)
-        .padding({ left: 12, right: 12 })
-        .onChange((v: string) => {
-          this.byokBaseUrl = v;
-        })
-      TextInput({ placeholder: '模型 ID', text: this.byokModelName })
-        .height(42)
-        .fontSize(13.5)
-        .backgroundColor(MemoraTheme.BG_CANVAS)
-        .borderRadius(12)
-        .padding({ left: 12, right: 12 })
-        .onChange((v: string) => {
-          this.byokModelName = v;
-        })
-      TextInput({ placeholder: '输入你的 API Key（加密存储，不回显）', text: this.byokApiKeyInput })
-        .type(InputType.Password)
-        .height(42)
-        .fontSize(13.5)
-        .backgroundColor(MemoraTheme.BG_CANVAS)
-        .borderRadius(12)
-        .padding({ left: 12, right: 12 })
-        .onChange((v: string) => {
-          this.byokApiKeyInput = v;
-        })
-
-      Button('加密保存到本机')
-        .width('100%')
-        .height(46)
-        .fontSize(14.5)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(MemoraTheme.INK_ON_DARK)
-        .backgroundColor(MemoraTheme.INK_PRIMARY)
-        .borderRadius(MemoraTheme.RADIUS_PILL)
-        .onClick(() => {
-          this.handleSaveByokConfig();
-        })
-    }
-    .width('100%')
-    .padding({ left: 20, right: 20, top: 8, bottom: 28 })
-    .backgroundColor(MemoraTheme.BG_CARD)
+  private AccountSheetWrapper() {
+    AccountLoginModal({
+      isLoggedIn: this.isLoggedIn,
+      smsPhoneInput: $smsPhoneInput,
+      smsCodeInput: $smsCodeInput,
+      smsCooldown: this.smsCooldown,
+      isSendingSms: this.isSendingSms,
+      isVerifyingSms: this.isVerifyingSms,
+      onHuaweiLogin: () => {
+        this.handleHuaweiLogin();
+      },
+      onSendSms: () => {
+        this.handleSendSmsOtp();
+      },
+      onVerifySms: () => {
+        this.handleVerifySmsOtp();
+      },
+    })
   }
 
   @Builder
-  private RankedRecallSheetContent() {
-    Scroll() {
-      Column({ space: 14 }) {
-        if (this.recallResult !== null && this.recallResult.candidates.length > 0) {
-          // Header: Question + AI Direct Answer
-          Column({ space: 4 }) {
-            Row({ space: 6 }) {
-              Text('✦ AI 动机召回')
-                .fontSize(11.5)
-                .fontWeight(FontWeight.Bold)
-                .fontColor('#6D28D9')
-                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                .borderRadius(MemoraTheme.RADIUS_PILL)
-                .backgroundColor('#EDE9FE')
-              Text(`“${this.recallQueryText}”`)
-                .fontSize(12)
-                .fontColor(MemoraTheme.INK_MUTED)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1)
-              Text('其实是想存 ›')
-                .fontSize(11.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(MemoraTheme.INK_PRIMARY)
-                .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-                .borderRadius(MemoraTheme.RADIUS_PILL)
-                .backgroundColor(MemoraTheme.BG_SUBTLE)
-                .onClick(() => {
-                  const textToSave: string = this.recallQueryText;
-                  this.showRecallSheet = false;
-                  this.executeGlobalOrbIntent(textToSave, 'save');
-                })
-            }
-            .width('100%')
-
-            Text(this.recallResult.headline)
-              .fontSize(16)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(MemoraTheme.INK_PRIMARY)
-              .width('100%')
-            Text(this.recallResult.detail)
-              .fontSize(12.5)
-              .fontColor(MemoraTheme.INK_SECONDARY)
-              .lineHeight(18)
-              .width('100%')
-          }
-          .width('100%')
-
-          // #1 Top-Scored Large Hero Card
-          Column() {
-            Stack({ alignContent: Alignment.TopStart }) {
-              if (this.recallResult.candidates[0].card.localImageUri.length > 0) {
-                Image(this.recallResult.candidates[0].card.localImageUri)
-                  .width('100%')
-                  .height(190)
-                  .objectFit(ImageFit.Cover)
-              } else if (
-                this.recallResult.candidates[0].card.remoteImageUrl !== undefined &&
-                this.recallResult.candidates[0].card.remoteImageUrl.length > 0
-              ) {
-                Image(this.recallResult.candidates[0].card.remoteImageUrl)
-                  .width('100%')
-                  .height(190)
-                  .objectFit(ImageFit.Cover)
-              } else if (this.recallResult.candidates[0].card.visualKind === 'photo_food') {
-                Image($r('app.media.sample_yakiniku'))
-                  .width('100%')
-                  .height(190)
-                  .objectFit(ImageFit.Cover)
-              } else if (this.recallResult.candidates[0].card.visualKind === 'photo_desk') {
-                Image($r('app.media.sample_desk'))
-                  .width('100%')
-                  .height(190)
-                  .objectFit(ImageFit.Cover)
-              } else {
-                Column({ space: 6 }) {
-                  Text(this.recallResult.candidates[0].card.heroHeadline)
-                    .fontSize(24)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.recallResult.candidates[0].card.heroAccentHex)
-                  Text(this.recallResult.candidates[0].card.heroSubline)
-                    .fontSize(12)
-                    .fontColor(MemoraTheme.INK_SECONDARY)
-                }
-                .width('100%')
-                .height(164)
-                .backgroundColor(this.recallResult.candidates[0].card.heroBgHex)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-              }
-
-              Text(`最相关 · 匹配度 ${this.recallResult.candidates[0].matchPercent}%`)
-                .fontSize(11)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(MemoraTheme.INK_ON_DARK)
-                .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                .borderRadius(MemoraTheme.RADIUS_PILL)
-                .backgroundColor('#CC141414')
-                .margin({ left: 10, top: 10 })
-            }
-            .width('100%')
-            .clip(true)
-
-            Column({ space: 4 }) {
-              Text(this.recallResult.candidates[0].card.title)
-                .fontSize(16)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(MemoraTheme.INK_PRIMARY)
-                .width('100%')
-              Text(this.recallResult.candidates[0].card.userNote)
-                .fontSize(13)
-                .fontColor(MemoraTheme.INK_SECONDARY)
-                .maxLines(2)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .width('100%')
-            }
-            .width('100%')
-            .padding(14)
-          }
-          .width('100%')
-          .borderRadius(16)
-          .backgroundColor(MemoraTheme.BG_CANVAS)
-          .border({ width: 1, color: MemoraTheme.BORDER_STRONG })
-          .clip(true)
-          .onClick(() => {
-            const top: MemoryCard = this.recallResult!.candidates[0].card;
-            const peers: string[] = this.recallResult!.candidates
-              .slice(1, 5)
-              .map((c: ScoredRecallCandidate) => c.card.memoryId);
-            this.showRecallSheet = false;
-            this.openDetail(top, null, this.recallQueryText, peers);
-          })
-
-          // #2, #3, #4... Ranked Compact Thumbnails Below
-          if (this.recallResult.candidates.length > 1) {
-            Column({ space: 8 }) {
-              Text('其他可能相关的记忆（按相关度排序）')
-                .fontSize(12.5)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(MemoraTheme.INK_MUTED)
-                .width('100%')
-
-              ForEach(this.recallResult.candidates.slice(1), (cand: ScoredRecallCandidate) => {
-                Row({ space: 12 }) {
-                  if (cand.card.localImageUri.length > 0) {
-                    Image(cand.card.localImageUri)
-                      .width(50)
-                      .height(50)
-                      .borderRadius(10)
-                      .objectFit(ImageFit.Cover)
-                  } else if (cand.card.remoteImageUrl !== undefined && cand.card.remoteImageUrl.length > 0) {
-                    Image(cand.card.remoteImageUrl)
-                      .width(50)
-                      .height(50)
-                      .borderRadius(10)
-                      .objectFit(ImageFit.Cover)
-                  } else if (cand.card.visualKind === 'photo_food') {
-                    Image($r('app.media.sample_yakiniku'))
-                      .width(50)
-                      .height(50)
-                      .borderRadius(10)
-                      .objectFit(ImageFit.Cover)
-                  } else if (cand.card.visualKind === 'photo_desk') {
-                    Image($r('app.media.sample_desk'))
-                      .width(50)
-                      .height(50)
-                      .borderRadius(10)
-                      .objectFit(ImageFit.Cover)
-                  } else {
-                    Column() {
-                      Text(cand.card.title.slice(0, 2))
-                        .fontSize(12)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(MemoraTheme.INK_PRIMARY)
-                    }
-                    .width(50)
-                    .height(50)
-                    .borderRadius(10)
-                    .backgroundColor(MemoraTheme.BG_SUBTLE)
-                    .justifyContent(FlexAlign.Center)
-                    .alignItems(HorizontalAlign.Center)
-                  }
-
-                  Column({ space: 3 }) {
-                    Text(cand.card.title)
-                      .fontSize(14)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(MemoraTheme.INK_PRIMARY)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text(cand.card.location?.locationName ?? cand.card.userNote)
-                      .fontSize(12)
-                      .fontColor(MemoraTheme.INK_MUTED)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  }
-                  .alignItems(HorizontalAlign.Start)
-                  .layoutWeight(1)
-
-                  Text(`${cand.matchPercent}%`)
-                    .fontSize(11.5)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(MemoraTheme.ACCENT_MINT)
-                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                    .borderRadius(MemoraTheme.RADIUS_PILL)
-                    .backgroundColor(MemoraTheme.ACCENT_MINT_SOFT)
-                }
-                .width('100%')
-                .padding(10)
-                .borderRadius(14)
-                .backgroundColor(MemoraTheme.BG_CANVAS)
-                .onClick(() => {
-                  const peers: string[] = this.recallResult!.candidates
-                    .filter((item: ScoredRecallCandidate) => item.card.memoryId !== cand.card.memoryId)
-                    .slice(0, 4)
-                    .map((item: ScoredRecallCandidate) => item.card.memoryId);
-                  this.showRecallSheet = false;
-                  this.openDetail(cand.card, null, this.recallQueryText, peers);
-                })
-              }, (cand: ScoredRecallCandidate) => cand.card.memoryId)
-            }
-            .width('100%')
-          }
-        }
-      }
-      .width('100%')
-      .padding({ left: 20, right: 20, top: 8, bottom: 28 })
-    }
-    .backgroundColor(MemoraTheme.BG_CARD)
+  private ByokSheetWrapper() {
+    ByokConfigModal({
+      byokBaseUrl: $byokBaseUrl,
+      byokModelName: $byokModelName,
+      byokApiKeyInput: $byokApiKeyInput,
+      onSave: () => {
+        this.handleSaveByokConfig();
+      },
+    })
   }
 
   // ==================== ROOT SHELL ====================
@@ -3348,10 +1995,226 @@ struct Index {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         if (this.activeBottomTab === 'home') {
-          this.HomeFeedView()
+          // 1. Minimal Animated Top Bar (此刻 | 拾忆 | 共享 + 问搜)
+          Row() {
+            Row({ space: 2 }) {
+              this.TopTabItem(0, '此刻', this.nowUrgentMemories.length)
+              this.TopTabItem(1, '拾忆', 0)
+              this.TopTabItem(2, '共享', 0)
+            }
+            .layoutWeight(1)
+            .justifyContent(FlexAlign.Center)
+
+            Button(this.showSearchBar ? '收起' : '问搜')
+              .height(32)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(MemoraTheme.INK_PRIMARY)
+              .backgroundColor(this.showSearchBar ? MemoraTheme.BG_SUBTLE : Color.Transparent)
+              .borderRadius(MemoraTheme.RADIUS_PILL)
+              .onClick(() => {
+                HapticFeedback.lightTap();
+                this.showSearchBar = !this.showSearchBar;
+                if (this.showSearchBar && this.topTabIndex !== 1) {
+                  this.switchTopTab(1);
+                }
+                if (!this.showSearchBar) {
+                  this.searchQuery = '';
+                  this.refreshFeed();
+                }
+              })
+          }
+          .width('100%')
+          .padding({ left: 16, right: 12, top: 10, bottom: 6 })
+          .backgroundColor(MemoraTheme.BG_CANVAS)
+
+          if (this.showSearchBar) {
+            Column({ space: 8 }) {
+              TextInput({
+                placeholder: '直接用人话问：杭州烧烤店叫什么 / 快到期的事 / 车停在哪…',
+                text: this.searchQuery,
+              })
+                .height(42)
+                .fontSize(14)
+                .backgroundColor(MemoraTheme.BG_CARD)
+                .borderRadius(MemoraTheme.RADIUS_PILL)
+                .padding({ left: 16, right: 16 })
+                .border({ width: 0.5, color: MemoraTheme.BORDER_STRONG })
+                .onChange((val: string) => {
+                  this.searchQuery = val;
+                  this.refreshFeed();
+                })
+
+              Scroll() {
+                Row({ space: 6 }) {
+                  ForEach(QUICK_ASK_CHIPS, (q: string) => {
+                    Text(q)
+                      .fontSize(11.5)
+                      .fontColor(MemoraTheme.INK_SECONDARY)
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .borderRadius(MemoraTheme.RADIUS_PILL)
+                      .backgroundColor(MemoraTheme.BG_SUBTLE)
+                      .onClick(() => {
+                        HapticFeedback.lightTap();
+                        this.searchQuery = q;
+                        this.refreshFeed();
+                      })
+                  }, (q: string) => q)
+                }
+              }
+              .scrollable(ScrollDirection.Horizontal)
+              .scrollBar(BarState.Off)
+              .width('100%')
+            }
+            .padding({ left: 14, right: 14, bottom: 8 })
+          }
+
+          // 2. Native Swipeable Tabs (Left/Right Gesture + Smooth Slide Animation!)
+          Tabs({
+            barPosition: BarPosition.Start,
+            index: this.topTabIndex,
+            controller: this.topTabsController,
+          }) {
+            TabContent() {
+              NowRadarView({
+                currentDistrict: this.currentDistrict,
+                currentGpsLabel: this.currentGpsLabel,
+                urgentMemories: this.nowUrgentMemories,
+                nearbyMemories: this.nowNearbyMemories,
+                onOpenDetail: (card: MemoryCard) => {
+                  this.openDetail(card, null);
+                },
+                onQuickAction: (card: MemoryCard, act: string) => {
+                  this.handleNowQuickAction(card, act);
+                },
+                onRefreshLocation: () => {
+                  this.refreshCurrentGps(true);
+                },
+              })
+            }
+
+            TabContent() {
+              this.FeedMasonryTabContent()
+            }
+
+            TabContent() {
+              SharedStreamView({
+                sharedSpaces: this.sharedSpaces,
+                sharedMemories: this.sharedMemories,
+                selectedSharedSpaceId: this.selectedSharedSpaceId,
+                onSelectSharedSpace: (spId: string) => {
+                  this.selectedSharedSpaceId = spId;
+                },
+                onOpenDetail: (card: MemoryCard) => {
+                  this.openDetail(card, null);
+                },
+                onCopyInviteCode: async (sp: SpaceItem) => {
+                  if (sp.inviteCode !== undefined) {
+                    await NativeKitsService.copyToClipboard(sp.inviteCode);
+                    promptAction.showToast({ message: `已复制邀请码：${sp.inviteCode}` });
+                  }
+                },
+                onOpenCreateSpace: () => {
+                  this.spaceModalTab = 'create';
+                  this.showCreateJoinSheet = true;
+                },
+              })
+            }
+          }
+          .barHeight(0)
+          .scrollable(true)
+          .animationDuration(240)
+          .layoutWeight(1)
+          .onChange((index: number) => {
+            if (this.topTabIndex !== index) {
+              HapticFeedback.tabSwitch();
+              this.topTabIndex = index;
+            }
+          })
         } else {
-          this.SpacesHubView()
+          // Dedicated Full-Screen Flagship Spaces Hub Component
+          SpacesHubView({
+            isLoggedIn: this.isLoggedIn,
+            spaces: this.spaces,
+            activeMemoryCount: this.activeMemoryCount,
+            locatedMemoryCount: this.locatedMemoryCount,
+            privateMemoryCount: this.privateMemoryCount,
+            hasSavedByokKey: this.hasSavedByokKey,
+            byokModelName: this.byokModelName,
+            currentGpsLabel: this.currentGpsLabel,
+            onOpenCreateSpace: (defaultTab: string) => {
+              this.spaceModalTab = defaultTab;
+              this.showCreateJoinSheet = true;
+            },
+            onOpenAccountSheet: () => {
+              this.showAccountSheet = true;
+            },
+            onOpenByokSheet: () => {
+              this.showByokSheet = true;
+            },
+            onSelectSpaceAlbum: (sp: SpaceItem) => {
+              this.selectedSpaceFilterId = sp.spaceId;
+              this.selectedSpaceFilterName = sp.name;
+              this.activeFilter = 'all';
+              this.activeBottomTab = 'home';
+              this.switchTopTab(1);
+              this.refreshFeed();
+            },
+            onCopySpaceInvite: async (sp: SpaceItem) => {
+              if (sp.inviteCode !== undefined) {
+                await NativeKitsService.copyToClipboard(sp.inviteCode);
+                promptAction.showToast({ message: `已复制空间邀请码：${sp.inviteCode}` });
+              }
+            },
+            onJumpToFilter: (filterKey: string) => {
+              this.selectedSpaceFilterId = '';
+              this.selectedSpaceFilterName = '';
+              this.activeFilter = filterKey;
+              this.activeBottomTab = 'home';
+              this.switchTopTab(1);
+              this.refreshFeed();
+            },
+            onRefreshGps: () => {
+              this.refreshCurrentGps(true);
+            },
+          })
+            .layoutWeight(1)
         }
+
+        // Hidden Dedicated Modal Anchors (Zero bindSheet collision across views!)
+        Row() {
+          Blank()
+            .width(1)
+            .height(0)
+            .bindSheet($$this.showCreateJoinSheet, this.CreateJoinSheetWrapper(), {
+              detents: [SheetSize.MEDIUM],
+              preferType: SheetType.BOTTOM,
+              showClose: false,
+              backgroundColor: MemoraTheme.BG_CARD,
+              dragBar: true,
+            })
+          Blank()
+            .width(1)
+            .height(0)
+            .bindSheet($$this.showAccountSheet, this.AccountSheetWrapper(), {
+              detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+              preferType: SheetType.BOTTOM,
+              showClose: false,
+              backgroundColor: MemoraTheme.BG_CARD,
+              dragBar: true,
+            })
+          Blank()
+            .width(1)
+            .height(0)
+            .bindSheet($$this.showByokSheet, this.ByokSheetWrapper(), {
+              detents: [SheetSize.MEDIUM],
+              preferType: SheetType.BOTTOM,
+              showClose: false,
+              backgroundColor: MemoraTheme.BG_CARD,
+              dragBar: true,
+            })
+        }
+        .height(0)
 
         // Flagship Minimal 3-Item Bottom Navigation Bar (拾忆 | ✦ Siri Orb | 空间)
         Row() {
@@ -3361,24 +2224,27 @@ struct Index {
               .fontWeight(this.activeBottomTab === 'home' ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.activeBottomTab === 'home' ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
             Column()
-              .width(16)
+              .width(this.activeBottomTab === 'home' ? 16 : 0)
               .height(2.5)
               .borderRadius(2)
-              .backgroundColor(this.activeBottomTab === 'home' ? MemoraTheme.INK_PRIMARY : Color.Transparent)
+              .backgroundColor(MemoraTheme.INK_PRIMARY)
+              .animation({ duration: 180, curve: Curve.EaseOut })
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Center)
           .onClick(() => {
+            HapticFeedback.tabSwitch();
             if (this.activeBottomTab === 'home') {
               this.selectedSpaceFilterId = '';
               this.selectedSpaceFilterName = '';
               this.activeFilter = 'all';
+              this.switchTopTab(1);
               this.refreshFeed();
             } else {
               this.activeBottomTab = 'home';
             }
           })
-          .bindSheet($$this.showRecallSheet, this.RankedRecallSheetContent(), {
+          .bindSheet($$this.showRecallSheet, this.RankedRecallSheetWrapper(), {
             detents: [SheetSize.LARGE],
             preferType: SheetType.BOTTOM,
             showClose: false,
@@ -3386,17 +2252,14 @@ struct Index {
             dragBar: true,
           })
 
-          // Center Siri-Inspired Memora Orb:
-          // - Tap (< 260ms): toggle/open Capture Sheet
-          // - Long-Press (>= 260ms): instant global voice SAVE vs ASK!
+          // Center Siri-Inspired Memora Orb: Tap = Capture Sheet, Long-Press = AI Voice Save/Ask
           Stack({ alignContent: Alignment.Center }) {
-            // Subtle outer glow ring
             Column()
               .width(this.isGlobalOrbListening ? 56 : 48)
               .height(this.isGlobalOrbListening ? 56 : 48)
               .borderRadius(28)
               .backgroundColor(this.isGlobalOrbListening ? '#33FF3B5C' : '#186D28D9')
-            // Core obsidian Siri orb
+              .animation({ duration: 180, curve: Curve.EaseOut })
             Column() {
               Text('✦')
                 .fontSize(22)
@@ -3416,6 +2279,15 @@ struct Index {
           }
           .width(64)
           .height(52)
+          .stateStyles({
+            normal: {
+              .scale({ x: 1, y: 1 })
+            },
+            pressed: {
+              .scale({ x: 0.92, y: 0.92 })
+            },
+          })
+          .animation({ duration: 120, curve: Curve.EaseOut })
           .onClick(() => {
             if (this.showCaptureSheet) {
               this.showCaptureSheet = false;
@@ -3449,14 +2321,16 @@ struct Index {
               .fontWeight(this.activeBottomTab === 'spaces' ? FontWeight.Bold : FontWeight.Normal)
               .fontColor(this.activeBottomTab === 'spaces' ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
             Column()
-              .width(16)
+              .width(this.activeBottomTab === 'spaces' ? 16 : 0)
               .height(2.5)
               .borderRadius(2)
-              .backgroundColor(this.activeBottomTab === 'spaces' ? MemoraTheme.INK_PRIMARY : Color.Transparent)
+              .backgroundColor(MemoraTheme.INK_PRIMARY)
+              .animation({ duration: 180, curve: Curve.EaseOut })
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Center)
           .onClick(() => {
+            HapticFeedback.tabSwitch();
             this.activeBottomTab = 'spaces';
           })
         }
@@ -3468,7 +2342,7 @@ struct Index {
       .width('100%')
       .height('100%')
 
-      // 1-Tap SAVE -> ASK Safety Net Pill (appears for 5.5s after Siri Orb saves)
+      // 1-Tap SAVE -> ASK Safety Net Pill
       if (this.showOrbSwitchBanner && !this.showGlobalVoiceOrb) {
         Row({ space: 10 }) {
           Text(`已存《${this.lastOrbSavedTitle}》`)
@@ -3483,6 +2357,7 @@ struct Index {
             .fontWeight(FontWeight.Bold)
             .fontColor('#5EEAD4')
             .onClick(() => {
+              HapticFeedback.lightTap();
               const savedId: string = this.lastOrbSavedId;
               const qText: string = this.lastOrbSavedText;
               this.showOrbSwitchBanner = false;
@@ -3502,7 +2377,7 @@ struct Index {
         .backgroundColor('#E616171E')
       }
 
-      // Floating Siri-Style Global Voice Capsule Overlay (Appears while long-pressing the Orb!)
+      // Floating Siri Global Voice Capsule Overlay
       if (this.showGlobalVoiceOrb) {
         Column({ space: 10 }) {
           Row({ space: 10 }) {
@@ -3511,8 +2386,8 @@ struct Index {
               Row({ space: 6 }) {
                 Text(
                   this.isGlobalOrbProcessing
-                    ? (this.globalOrbIntent === 'ask' ? '正在召回最相关的记忆…' : '正在理解动机并为你配图…')
-                    : '正在聆听 · 松开自动判断「存」或「问」'
+                    ? (this.globalOrbIntent === 'ask' ? 'AI 正在语义召回记忆…' : 'AI 正在理解动机并配图…')
+                    : '正在聆听 · 松开由 AI 判断「存」或「问」'
                 )
                   .fontSize(13)
                   .fontWeight(FontWeight.Bold)
@@ -3536,11 +2411,10 @@ struct Index {
                     .backgroundColor('#FF3B5C')
                 }
               }
-
               Text(
                 this.globalOrbText.length > 0
                   ? this.globalOrbText
-                  : '试试说：“海底捞很好吃周末想吃” 或 “杭州烧烤店叫什么？”'
+                  : '试试说：“明天去吃海底捞” 或 “杭州烧烤店叫什么？”'
               )
                 .fontSize(12.5)
                 .fontColor('#D1D5DB')
