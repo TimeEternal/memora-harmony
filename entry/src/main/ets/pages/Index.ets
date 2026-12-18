@@ -75,6 +75,10 @@ const VAULT_BYOK_URL = 'memora_byok_base_url';
 const VAULT_BYOK_MODEL = 'memora_byok_model';
 const VAULT_BYOK_KEY = 'memora_byok_api_key';
 
+const TOP_TAB_SLOT_WIDTH = 68;
+const TOP_TAB_INDICATOR_BASE = 22;
+const TOP_TAB_ANIM_MS = 200;
+
 /**
  * Memora (拾忆) Root Page Coordinator.
  *
@@ -90,6 +94,7 @@ struct Index {
   // Navigation state: Bottom ('home' | 'spaces') & Swipeable Top Tabs (0=此刻 | 1=拾忆 | 2=共享)
   @State activeBottomTab: string = 'home';
   @State topTabIndex: number = 1;
+  @State indicatorProgress: number = 1;
   @State activeFilter: string = 'all';
   @State selectedSpaceFilterId: string = '';
   @State selectedSpaceFilterName: string = '';
@@ -171,6 +176,8 @@ struct Index {
   @State hasSavedByokKey: boolean = false;
 
   private topTabsController: TabsController = new TabsController();
+  private tabsMountIndex: number = 1;
+  private tabsViewportWidth: number = 360;
   private lastGps: GpsSnapshot | null = null;
   private smsTimerId: number = -1;
   private waveTimerId: number = -1;
@@ -319,14 +326,41 @@ struct Index {
   }
 
   private switchTopTab(idx: number): void {
-    if (this.topTabIndex === idx) {
+    const clamped: number = Math.max(0, Math.min(2, idx));
+    if (this.topTabIndex === clamped && Math.abs(this.indicatorProgress - clamped) < 0.01) {
       return;
     }
     HapticFeedback.tabSwitch();
-    animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
-      this.topTabIndex = idx;
+    this.topTabIndex = clamped;
+    this.tabsMountIndex = clamped;
+    animateTo({ duration: TOP_TAB_ANIM_MS, curve: Curve.FastOutSlowIn }, () => {
+      this.indicatorProgress = clamped;
     });
-    this.topTabsController.changeIndex(idx);
+    this.topTabsController.changeIndex(clamped);
+  }
+
+  private computeTabScale(tabIdx: number): number {
+    const dist: number = Math.min(1, Math.abs(this.indicatorProgress - tabIdx));
+    return 1.0 + (1 - dist) * 0.14;
+  }
+
+  private computeTabOpacity(tabIdx: number): number {
+    const dist: number = Math.min(1, Math.abs(this.indicatorProgress - tabIdx));
+    return 0.48 + (1 - dist) * 0.52;
+  }
+
+  private computeIndicatorWidth(): number {
+    const clamped: number = Math.max(0, Math.min(2, this.indicatorProgress));
+    const frac: number = clamped - Math.floor(clamped);
+    const stretch: number = Math.sin(frac * Math.PI) * 14;
+    return TOP_TAB_INDICATOR_BASE + stretch;
+  }
+
+  private computeIndicatorOffsetX(): number {
+    const clamped: number = Math.max(0, Math.min(2, this.indicatorProgress));
+    const width: number = this.computeIndicatorWidth();
+    const centerX: number = clamped * TOP_TAB_SLOT_WIDTH + TOP_TAB_SLOT_WIDTH / 2;
+    return centerX - width / 2;
   }
 
   private async initSessionAndContext(): Promise<void> {
@@ -1340,36 +1374,35 @@ struct Index {
 
   @Builder
   private TopTabItem(tabIdx: number, label: string, badgeCount: number = 0) {
-    Column({ space: 4 }) {
-      Row({ space: 3 }) {
-        Text(label)
-          .fontSize(this.topTabIndex === tabIdx ? 18 : 15)
-          .fontWeight(this.topTabIndex === tabIdx ? FontWeight.Bold : FontWeight.Normal)
-          .fontColor(this.topTabIndex === tabIdx ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
-          .animation({ duration: 180, curve: Curve.EaseOut })
-        if (badgeCount > 0) {
-          Column()
-            .width(6)
-            .height(6)
-            .borderRadius(3)
-            .backgroundColor(MemoraTheme.ACCENT_CORAL)
-            .margin({ bottom: 8 })
-        }
+    Row({ space: 2 }) {
+      Text(label)
+        .fontSize(15.5)
+        .fontWeight(Math.abs(this.indicatorProgress - tabIdx) < 0.5 ? FontWeight.Bold : FontWeight.Medium)
+        .fontColor(MemoraTheme.INK_PRIMARY)
+        .opacity(this.computeTabOpacity(tabIdx))
+        .scale({
+          x: this.computeTabScale(tabIdx),
+          y: this.computeTabScale(tabIdx),
+        })
+      if (badgeCount > 0) {
+        Column()
+          .width(6)
+          .height(6)
+          .borderRadius(3)
+          .backgroundColor(MemoraTheme.ACCENT_CORAL)
+          .margin({ bottom: 8 })
       }
-      Column()
-        .width(this.topTabIndex === tabIdx ? 20 : 0)
-        .height(2.5)
-        .borderRadius(2)
-        .backgroundColor(MemoraTheme.INK_PRIMARY)
-        .animation({ duration: 200, curve: Curve.EaseOut })
     }
-    .padding({ left: 12, right: 12, top: 4, bottom: 2 })
+    .width(TOP_TAB_SLOT_WIDTH)
+    .height(34)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
     .stateStyles({
       normal: {
         .scale({ x: 1, y: 1 })
       },
       pressed: {
-        .scale({ x: 0.92, y: 0.92 })
+        .scale({ x: 0.94, y: 0.94 })
       },
     })
     .onClick(() => {
@@ -1994,144 +2027,185 @@ struct Index {
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
-        if (this.activeBottomTab === 'home') {
-          // 1. Minimal Animated Top Bar (此刻 | 拾忆 | 共享 + 问搜)
-          Row() {
-            Row({ space: 2 }) {
-              this.TopTabItem(0, '此刻', this.nowUrgentMemories.length)
-              this.TopTabItem(1, '拾忆', 0)
-              this.TopTabItem(2, '共享', 0)
-            }
-            .layoutWeight(1)
-            .justifyContent(FlexAlign.Center)
+        Stack() {
+          // Home Surface (kept mounted via Visibility to preserve scroll position & zero-lag Tabs)
+          Column() {
+            // 1. Minimal Finger-Tracked Top Bar (此刻 | 拾忆 | 共享 + 问搜)
+            Row() {
+              Row() {
+                Stack({ alignContent: Alignment.BottomStart }) {
+                  Row() {
+                    this.TopTabItem(0, '此刻', this.nowUrgentMemories.length)
+                    this.TopTabItem(1, '拾忆', 0)
+                    this.TopTabItem(2, '共享', 0)
+                  }
+                  .width(TOP_TAB_SLOT_WIDTH * 3)
 
-            Button(this.showSearchBar ? '收起' : '问搜')
-              .height(32)
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(MemoraTheme.INK_PRIMARY)
-              .backgroundColor(this.showSearchBar ? MemoraTheme.BG_SUBTLE : Color.Transparent)
-              .borderRadius(MemoraTheme.RADIUS_PILL)
-              .onClick(() => {
-                HapticFeedback.lightTap();
-                this.showSearchBar = !this.showSearchBar;
-                if (this.showSearchBar && this.topTabIndex !== 1) {
-                  this.switchTopTab(1);
+                  // Continuous GPU-translated elastic indicator bar locked 1:1 to swipe & animation
+                  Column()
+                    .width(this.computeIndicatorWidth())
+                    .height(3)
+                    .borderRadius(2)
+                    .backgroundColor(MemoraTheme.INK_PRIMARY)
+                    .translate({ x: this.computeIndicatorOffsetX() })
                 }
-                if (!this.showSearchBar) {
-                  this.searchQuery = '';
-                  this.refreshFeed();
+                .width(TOP_TAB_SLOT_WIDTH * 3)
+                .height(38)
+              }
+              .layoutWeight(1)
+              .justifyContent(FlexAlign.Center)
+
+              Button(this.showSearchBar ? '收起' : '问搜')
+                .height(32)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(MemoraTheme.INK_PRIMARY)
+                .backgroundColor(this.showSearchBar ? MemoraTheme.BG_SUBTLE : Color.Transparent)
+                .borderRadius(MemoraTheme.RADIUS_PILL)
+                .onClick(() => {
+                  HapticFeedback.lightTap();
+                  this.showSearchBar = !this.showSearchBar;
+                  if (this.showSearchBar && this.topTabIndex !== 1) {
+                    this.switchTopTab(1);
+                  }
+                  if (!this.showSearchBar) {
+                    this.searchQuery = '';
+                    this.refreshFeed();
+                  }
+                })
+            }
+            .width('100%')
+            .padding({ left: 16, right: 12, top: 8, bottom: 4 })
+            .backgroundColor(MemoraTheme.BG_CANVAS)
+
+            if (this.showSearchBar) {
+              Column({ space: 8 }) {
+                TextInput({
+                  placeholder: '直接用人话问：杭州烧烤店叫什么 / 快到期的事 / 车停在哪…',
+                  text: this.searchQuery,
+                })
+                  .height(42)
+                  .fontSize(14)
+                  .backgroundColor(MemoraTheme.BG_CARD)
+                  .borderRadius(MemoraTheme.RADIUS_PILL)
+                  .padding({ left: 16, right: 16 })
+                  .border({ width: 0.5, color: MemoraTheme.BORDER_STRONG })
+                  .onChange((val: string) => {
+                    this.searchQuery = val;
+                    this.refreshFeed();
+                  })
+
+                Scroll() {
+                  Row({ space: 6 }) {
+                    ForEach(QUICK_ASK_CHIPS, (q: string) => {
+                      Text(q)
+                        .fontSize(11.5)
+                        .fontColor(MemoraTheme.INK_SECONDARY)
+                        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                        .borderRadius(MemoraTheme.RADIUS_PILL)
+                        .backgroundColor(MemoraTheme.BG_SUBTLE)
+                        .onClick(() => {
+                          HapticFeedback.lightTap();
+                          this.searchQuery = q;
+                          this.refreshFeed();
+                        })
+                    }, (q: string) => q)
+                  }
                 }
-              })
+                .scrollable(ScrollDirection.Horizontal)
+                .scrollBar(BarState.Off)
+                .width('100%')
+              }
+              .padding({ left: 14, right: 14, bottom: 8 })
+            }
+
+            // 2. Native Swipeable Tabs (Frame-Locked Finger Tracking + Zero-Lag Sync)
+            Tabs({
+              barPosition: BarPosition.Start,
+              index: this.tabsMountIndex,
+              controller: this.topTabsController,
+            }) {
+              TabContent() {
+                NowRadarView({
+                  currentDistrict: this.currentDistrict,
+                  currentGpsLabel: this.currentGpsLabel,
+                  urgentMemories: this.nowUrgentMemories,
+                  nearbyMemories: this.nowNearbyMemories,
+                  onOpenDetail: (card: MemoryCard) => {
+                    this.openDetail(card, null);
+                  },
+                  onQuickAction: (card: MemoryCard, act: string) => {
+                    this.handleNowQuickAction(card, act);
+                  },
+                  onRefreshLocation: () => {
+                    this.refreshCurrentGps(true);
+                  },
+                })
+              }
+
+              TabContent() {
+                this.FeedMasonryTabContent()
+              }
+
+              TabContent() {
+                SharedStreamView({
+                  sharedSpaces: this.sharedSpaces,
+                  sharedMemories: this.sharedMemories,
+                  selectedSharedSpaceId: this.selectedSharedSpaceId,
+                  onSelectSharedSpace: (spId: string) => {
+                    this.selectedSharedSpaceId = spId;
+                  },
+                  onOpenDetail: (card: MemoryCard) => {
+                    this.openDetail(card, null);
+                  },
+                  onCopyInviteCode: async (sp: SpaceItem) => {
+                    if (sp.inviteCode !== undefined) {
+                      await NativeKitsService.copyToClipboard(sp.inviteCode);
+                      promptAction.showToast({ message: `已复制邀请码：${sp.inviteCode}` });
+                    }
+                  },
+                  onOpenCreateSpace: () => {
+                    this.spaceModalTab = 'create';
+                    this.showCreateJoinSheet = true;
+                  },
+                })
+              }
+            }
+            .barHeight(0)
+            .scrollable(true)
+            .animationDuration(TOP_TAB_ANIM_MS)
+            .layoutWeight(1)
+            .onAreaChange((_oldVal: Area, newVal: Area) => {
+              const w: number = Number(newVal.width);
+              if (w > 100) {
+                this.tabsViewportWidth = w;
+              }
+            })
+            .onGestureSwipe((index: number, event: TabsAnimationEvent) => {
+              const ratio: number = event.currentOffset / this.tabsViewportWidth;
+              const nextProgress: number = Math.max(0, Math.min(2, index - ratio));
+              this.indicatorProgress = nextProgress;
+            })
+            .onAnimationStart((_index: number, targetIndex: number, _event: TabsAnimationEvent) => {
+              if (this.topTabIndex !== targetIndex) {
+                HapticFeedback.tabSwitch();
+                this.topTabIndex = targetIndex;
+                this.tabsMountIndex = targetIndex;
+              }
+              animateTo({ duration: TOP_TAB_ANIM_MS, curve: Curve.FastOutSlowIn }, () => {
+                this.indicatorProgress = targetIndex;
+              });
+            })
+            .onChange((index: number) => {
+              this.topTabIndex = index;
+              this.tabsMountIndex = index;
+              this.indicatorProgress = index;
+            })
           }
           .width('100%')
-          .padding({ left: 16, right: 12, top: 10, bottom: 6 })
-          .backgroundColor(MemoraTheme.BG_CANVAS)
+          .height('100%')
+          .visibility(this.activeBottomTab === 'home' ? Visibility.Visible : Visibility.None)
 
-          if (this.showSearchBar) {
-            Column({ space: 8 }) {
-              TextInput({
-                placeholder: '直接用人话问：杭州烧烤店叫什么 / 快到期的事 / 车停在哪…',
-                text: this.searchQuery,
-              })
-                .height(42)
-                .fontSize(14)
-                .backgroundColor(MemoraTheme.BG_CARD)
-                .borderRadius(MemoraTheme.RADIUS_PILL)
-                .padding({ left: 16, right: 16 })
-                .border({ width: 0.5, color: MemoraTheme.BORDER_STRONG })
-                .onChange((val: string) => {
-                  this.searchQuery = val;
-                  this.refreshFeed();
-                })
-
-              Scroll() {
-                Row({ space: 6 }) {
-                  ForEach(QUICK_ASK_CHIPS, (q: string) => {
-                    Text(q)
-                      .fontSize(11.5)
-                      .fontColor(MemoraTheme.INK_SECONDARY)
-                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                      .borderRadius(MemoraTheme.RADIUS_PILL)
-                      .backgroundColor(MemoraTheme.BG_SUBTLE)
-                      .onClick(() => {
-                        HapticFeedback.lightTap();
-                        this.searchQuery = q;
-                        this.refreshFeed();
-                      })
-                  }, (q: string) => q)
-                }
-              }
-              .scrollable(ScrollDirection.Horizontal)
-              .scrollBar(BarState.Off)
-              .width('100%')
-            }
-            .padding({ left: 14, right: 14, bottom: 8 })
-          }
-
-          // 2. Native Swipeable Tabs (Left/Right Gesture + Smooth Slide Animation!)
-          Tabs({
-            barPosition: BarPosition.Start,
-            index: this.topTabIndex,
-            controller: this.topTabsController,
-          }) {
-            TabContent() {
-              NowRadarView({
-                currentDistrict: this.currentDistrict,
-                currentGpsLabel: this.currentGpsLabel,
-                urgentMemories: this.nowUrgentMemories,
-                nearbyMemories: this.nowNearbyMemories,
-                onOpenDetail: (card: MemoryCard) => {
-                  this.openDetail(card, null);
-                },
-                onQuickAction: (card: MemoryCard, act: string) => {
-                  this.handleNowQuickAction(card, act);
-                },
-                onRefreshLocation: () => {
-                  this.refreshCurrentGps(true);
-                },
-              })
-            }
-
-            TabContent() {
-              this.FeedMasonryTabContent()
-            }
-
-            TabContent() {
-              SharedStreamView({
-                sharedSpaces: this.sharedSpaces,
-                sharedMemories: this.sharedMemories,
-                selectedSharedSpaceId: this.selectedSharedSpaceId,
-                onSelectSharedSpace: (spId: string) => {
-                  this.selectedSharedSpaceId = spId;
-                },
-                onOpenDetail: (card: MemoryCard) => {
-                  this.openDetail(card, null);
-                },
-                onCopyInviteCode: async (sp: SpaceItem) => {
-                  if (sp.inviteCode !== undefined) {
-                    await NativeKitsService.copyToClipboard(sp.inviteCode);
-                    promptAction.showToast({ message: `已复制邀请码：${sp.inviteCode}` });
-                  }
-                },
-                onOpenCreateSpace: () => {
-                  this.spaceModalTab = 'create';
-                  this.showCreateJoinSheet = true;
-                },
-              })
-            }
-          }
-          .barHeight(0)
-          .scrollable(true)
-          .animationDuration(240)
-          .layoutWeight(1)
-          .onChange((index: number) => {
-            if (this.topTabIndex !== index) {
-              HapticFeedback.tabSwitch();
-              this.topTabIndex = index;
-            }
-          })
-        } else {
           // Dedicated Full-Screen Flagship Spaces Hub Component
           SpacesHubView({
             isLoggedIn: this.isLoggedIn,
@@ -2178,8 +2252,12 @@ struct Index {
               this.refreshCurrentGps(true);
             },
           })
-            .layoutWeight(1)
+            .width('100%')
+            .height('100%')
+            .visibility(this.activeBottomTab === 'spaces' ? Visibility.Visible : Visibility.None)
         }
+        .layoutWeight(1)
+        .width('100%')
 
         // Hidden Dedicated Modal Anchors (Zero bindSheet collision across views!)
         Row() {
@@ -2228,7 +2306,6 @@ struct Index {
               .height(2.5)
               .borderRadius(2)
               .backgroundColor(MemoraTheme.INK_PRIMARY)
-              .animation({ duration: 180, curve: Curve.EaseOut })
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Center)
@@ -2325,7 +2402,6 @@ struct Index {
               .height(2.5)
               .borderRadius(2)
               .backgroundColor(MemoraTheme.INK_PRIMARY)
-              .animation({ duration: 180, curve: Curve.EaseOut })
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Center)
