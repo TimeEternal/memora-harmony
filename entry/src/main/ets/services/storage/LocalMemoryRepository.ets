@@ -472,7 +472,9 @@ export class LocalMemoryRepository {
     ocrText: string = '',
     resolvedLocation?: LocationContext,
     preferredSpaceId?: string,
-    aiDraft?: AiCaptureDraft
+    aiDraft?: AiCaptureDraft,
+    capturedAt?: string,
+    capturedTimeLabel?: string
   ): MemoryCard {
     const draft: AiCaptureDraft =
       aiDraft ?? ContextEngineService.inferCaptureDraft(ocrText, voiceNote, resolvedLocation);
@@ -505,7 +507,9 @@ export class LocalMemoryRepository {
           latitude: resolvedLocation.latitude,
           longitude: resolvedLocation.longitude,
           source: resolvedLocation.source,
-          photoTakenAt: resolvedLocation.photoTakenAt,
+          isLandmark: resolvedLocation.isLandmark,
+          nearbyLandmarkNames: resolvedLocation.nearbyLandmarkNames,
+          photoTakenAt: resolvedLocation.photoTakenAt ?? capturedAt,
           geofenceRadiusMeters: resolvedLocation.geofenceRadiusMeters,
           geofenceEnabled: resolvedLocation.geofenceEnabled,
           distanceMeters: resolvedLocation.distanceMeters,
@@ -625,7 +629,9 @@ export class LocalMemoryRepository {
       primaryActionLabel: localOnly ? '复制摘要' : (finalLocation !== undefined ? '去导航' : (draft.extractedCode !== undefined ? '复制码' : '设提醒')),
       secondaryActionLabel: '标记完成',
       syncVersion: Date.now(),
-      updatedAtLabel: '刚刚',
+      capturedAt: capturedAt ?? resolvedLocation?.photoTakenAt,
+      capturedTimeLabel,
+      updatedAtLabel: capturedTimeLabel ?? '刚刚',
     };
     this.memories.unshift(newCard);
     return newCard;

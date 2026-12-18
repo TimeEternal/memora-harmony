@@ -35,11 +35,18 @@ export interface ForwardGeocodedPlace {
   longitude: number;
 }
 
+export interface ParsedExifTime {
+  formatted: string;
+  friendlyLabel: string;
+}
+
 export interface PickedPhotoResult {
   sandboxPath: string;
   fileUri: string;
   byteSize: number;
   ocrText: string;
+  photoTakenAt?: string;
+  photoTakenLabel?: string;
   exifLocation?: PhotoExifLocation;
 }
 
@@ -273,6 +280,98 @@ export class NativeKitsService {
   }
 
   /**
+   * Parse EXIF DateTimeOriginal ("2026:10:03 14:22:10") or ISO string into clean display time + holiday/relative tag.
+   */
+  static formatExifDateTime(raw: string): ParsedExifTime | null {
+    const s: string = raw.trim();
+    if (
+      s.length < 10 ||
+      s === 'default_exif_value' ||
+      s.startsWith('0000') ||
+      s.startsWith('1970:01:01')
+    ) {
+      return null;
+    }
+    const normalized: string = s.replace(/^(\d{4}):(\d{2}):(\d{2})/, '$1-$2-$3').replace('T', ' ');
+    const match: RegExpMatchArray | null = normalized.match(/^(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{2}):(\d{2}))?/);
+    if (match === null) {
+      return null;
+    }
+    const year: number = parseInt(match[1], 10);
+    const month: number = parseInt(match[2], 10);
+    const day: number = parseInt(match[3], 10);
+    const hh: string = match[4] ?? '00';
+    const mm: string = match[5] ?? '00';
+    if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+      return null;
+    }
+
+    const formatted: string =
+      match[4] !== undefined ? `${match[1]}-${match[2]}-${match[3]} ${hh}:${mm}` : `${match[1]}-${match[2]}-${match[3]}`;
+
+    let holiday: string = '';
+    if (month === 10 && day >= 1 && day <= 7) {
+      holiday = '国庆假期';
+    } else if (month === 5 && day >= 1 && day <= 5) {
+      holiday = '五一假期';
+    } else if (month === 1 && day === 1) {
+      holiday = '元旦';
+    } else if (month === 12 && (day === 24 || day === 25)) {
+      holiday = '圣诞';
+    }
+
+    const now: Date = new Date();
+    const isToday: boolean =
+      now.getFullYear() === year && now.getMonth() + 1 === month && now.getDate() === day;
+    const yesterday: Date = new Date(now.getTime() - 24 * 3600 * 1000);
+    const isYesterday: boolean =
+      yesterday.getFullYear() === year &&
+      yesterday.getMonth() + 1 === month &&
+      yesterday.getDate() === day;
+
+    let friendly: string = `${month}月${day}日`;
+    if (isToday) {
+      friendly = `今天 ${hh}:${mm}`;
+    } else if (isYesterday) {
+      friendly = `昨天 ${hh}:${mm}`;
+    } else if (holiday.length > 0) {
+      friendly = `${year}年${month}月${day}日 · ${holiday}`;
+    } else if (year !== now.getFullYear()) {
+      friendly = `${year}年${month}月${day}日`;
+    } else {
+      friendly = `${month}月${day}日 ${hh}:${mm}`;
+    }
+
+    return { formatted, friendlyLabel: friendly };
+  }
+
+  static async extractExifTakenTimeFromFd(fd: number): Promise<ParsedExifTime | null> {
+    let imageSource: image.ImageSource | undefined = undefined;
+    try {
+      imageSource = image.createImageSource(fd);
+      const orig: string = await NativeKitsService.readSingleExif(
+        imageSource,
+        image.PropertyKey.DATE_TIME_ORIGINAL
+      );
+      const parsedOrig = NativeKitsService.formatExifDateTime(orig);
+      if (parsedOrig !== null) {
+        return parsedOrig;
+      }
+      const fallbackDt: string = await NativeKitsService.readSingleExif(
+        imageSource,
+        image.PropertyKey.DATE_TIME
+      );
+      return NativeKitsService.formatExifDateTime(fallbackDt);
+    } catch (_err) {
+      return null;
+    } finally {
+      if (imageSource !== undefined) {
+        imageSource.release();
+      }
+    }
+  }
+
+  /**
    * Extract EXIF GPS latitude/longitude + shooting timestamp from an open file descriptor.
    */
   static async extractExifLocationFromFd(fd: number): Promise<PhotoExifLocation | undefined> {
@@ -373,20 +472,27 @@ export class NativeKitsService {
       fileIo.closeSync(destFile);
     }
 
-    // Try reading EXIF GPS directly from copied sandbox image first, then fallback to srcUri fd
+    // Try reading EXIF GPS + EXIF shooting time from copied sandbox image first, then fallback to srcUri fd
     let exifLocation: PhotoExifLocation | undefined = undefined;
+    let exifTime: ParsedExifTime | null = null;
     const copiedCheck: fileIo.File = fileIo.openSync(destPath, fileIo.OpenMode.READ_ONLY);
     try {
       exifLocation = await NativeKitsService.extractExifLocationFromFd(copiedCheck.fd);
+      exifTime = await NativeKitsService.extractExifTakenTimeFromFd(copiedCheck.fd);
     } finally {
       fileIo.closeSync(copiedCheck);
     }
 
-    if (exifLocation === undefined) {
+    if (exifLocation === undefined || exifTime === null) {
       try {
         const srcCheck: fileIo.File = fileIo.openSync(srcUri, fileIo.OpenMode.READ_ONLY);
         try {
-          exifLocation = await NativeKitsService.extractExifLocationFromFd(srcCheck.fd);
+          if (exifLocation === undefined) {
+            exifLocation = await NativeKitsService.extractExifLocationFromFd(srcCheck.fd);
+          }
+          if (exifTime === null) {
+            exifTime = await NativeKitsService.extractExifTakenTimeFromFd(srcCheck.fd);
+          }
         } finally {
           fileIo.closeSync(srcCheck);
         }
@@ -403,6 +509,8 @@ export class NativeKitsService {
       fileUri: `file://${destPath}`,
       byteSize: stat.size,
       ocrText,
+      photoTakenAt: exifTime?.formatted ?? exifLocation?.takenAt,
+      photoTakenLabel: exifTime?.friendlyLabel,
       exifLocation,
     };
   }

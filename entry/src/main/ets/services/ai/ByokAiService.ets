@@ -47,6 +47,54 @@ export interface MotivationEnrichResponse {
   model: string;
 }
 
+export interface PoiCandidateItem {
+  name: string;
+  category: string;
+  distanceMeters: number;
+  score: number;
+}
+
+export interface ResolvedPoiResponse {
+  poiName: string;
+  poiCategory: string;
+  businessDistrict: string;
+  streetAddress: string;
+  isLandmark: boolean;
+  nearbyCandidates: PoiCandidateItem[];
+  source: string;
+}
+
+export interface RouteMemorySummaryPayload {
+  memoryId: string;
+  title: string;
+  userNote?: string;
+  category?: string;
+  locationName?: string;
+  capturedAt?: string;
+  urgencyBadge?: string;
+}
+
+interface RouteVoiceIntentBody {
+  voiceText: string;
+  memories: RouteMemorySummaryPayload[];
+}
+
+export interface RouteVoiceIntentResponse {
+  intent: 'save' | 'ask';
+  confidence: number;
+  reason: string;
+  matchedMemoryIds: string[];
+  directAnswer: string | null;
+  model: string;
+}
+
+interface ResolvePoiBody {
+  latitude: number;
+  longitude: number;
+  rawAddress: string;
+  rawDistrict: string;
+}
+
 const SENSITIVE_PATTERNS: RegExp[] = [
   /公民身份号码|居民身份证/,
   /\b\d{17}[\dXx]\b/,
@@ -218,6 +266,73 @@ export class ByokAiService {
         throw new Error(`MOTIVATION_ENRICH_FAILED_${resp.responseCode}`);
       }
       return JSON.parse(String(resp.result)) as MotivationEnrichResponse;
+    } finally {
+      req.destroy();
+    }
+  }
+
+  /**
+   * Upgrade raw street address ("xx区xx弄xx号") to iconic scenic spot / landmark POI via AWS Overpass/Nominatim.
+   */
+  async resolveScenicPoiViaServer(
+    serverBaseUrl: string,
+    latitude: number,
+    longitude: number,
+    rawAddress: string,
+    rawDistrict: string
+  ): Promise<ResolvedPoiResponse> {
+    const body: ResolvePoiBody = {
+      latitude,
+      longitude,
+      rawAddress,
+      rawDistrict,
+    };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    const req = http.createHttp();
+    try {
+      const resp = await req.request(`${serverBaseUrl.replace(/\/$/, '')}/v1/geo/resolve-poi`, {
+        method: http.RequestMethod.POST,
+        header: headers,
+        extraData: JSON.stringify(body),
+        connectTimeout: 5000,
+        readTimeout: 7000,
+      });
+      if (resp.responseCode !== 200) {
+        throw new Error(`RESOLVE_POI_FAILED_${resp.responseCode}`);
+      }
+      return JSON.parse(String(resp.result)) as ResolvedPoiResponse;
+    } finally {
+      req.destroy();
+    }
+  }
+
+  /**
+   * Real AI-powered SAVE vs ASK intent router + semantic memory recall via AWS OpenRouter.
+   */
+  async routeVoiceIntentViaServer(
+    serverBaseUrl: string,
+    voiceText: string,
+    memories: RouteMemorySummaryPayload[]
+  ): Promise<RouteVoiceIntentResponse> {
+    const body: RouteVoiceIntentBody = { voiceText, memories };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    const req = http.createHttp();
+    try {
+      const resp = await req.request(`${serverBaseUrl.replace(/\/$/, '')}/v1/ai/route-intent`, {
+        method: http.RequestMethod.POST,
+        header: headers,
+        extraData: JSON.stringify(body),
+        connectTimeout: 4500,
+        readTimeout: 6500,
+      });
+      if (resp.responseCode !== 200) {
+        throw new Error(`ROUTE_INTENT_FAILED_${resp.responseCode}`);
+      }
+      return JSON.parse(String(resp.result)) as RouteVoiceIntentResponse;
     } finally {
       req.destroy();
     }

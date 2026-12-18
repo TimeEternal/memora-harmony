@@ -104,6 +104,9 @@ struct MemoryDetailPage {
   }
 
   private getLocationSourceLabel(): string {
+    if (this.card?.location?.isLandmark) {
+      return '景点 / 地标';
+    }
     const src: string | undefined = this.card?.location?.source;
     if (src === 'photo_exif') {
       return '照片自带定位';
@@ -670,10 +673,10 @@ struct MemoryDetailPage {
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                       }
-                      if (this.card.location.photoTakenAt !== undefined) {
-                        Text(`照片拍摄时间：${this.card.location.photoTakenAt}`)
+                      if (this.card.capturedTimeLabel !== undefined || this.card.location.photoTakenAt !== undefined) {
+                        Text(`照片拍摄时间：${this.card.capturedTimeLabel ?? this.card.location.photoTakenAt}`)
                           .fontSize(11.5)
-                          .fontColor(MemoraTheme.INK_MUTED)
+                          .fontColor(MemoraTheme.INK_SECONDARY)
                       }
                     }
                     .alignItems(HorizontalAlign.Start)
@@ -708,6 +711,24 @@ struct MemoryDetailPage {
                   .onClick(() => {
                     this.handleToggleGeofence();
                   })
+                }
+                .width('100%')
+              }
+
+              // Photo Shooting Time Row (when no location card exists, still surface EXIF time!)
+              if (
+                this.card.location === undefined &&
+                (this.card.capturedTimeLabel !== undefined || this.card.capturedAt !== undefined)
+              ) {
+                Row() {
+                  Text('照片拍摄时间')
+                    .fontSize(14)
+                    .fontColor(MemoraTheme.INK_MUTED)
+                  Blank()
+                  Text(this.card.capturedTimeLabel ?? this.card.capturedAt ?? '')
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(MemoraTheme.INK_PRIMARY)
                 }
                 .width('100%')
               }

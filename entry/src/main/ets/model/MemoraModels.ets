@@ -36,12 +36,14 @@ export interface SpaceItem {
 export type LocationSource = 'photo_exif' | 'device_gps' | 'inferred' | 'manual';
 
 export interface LocationContext {
-  locationName: string;         // e.g. "西湖大道88号"
-  businessDistrict: string;     // e.g. "西湖商圈"
-  fullAddress?: string;
+  locationName: string;         // Iconic landmark or POI name, e.g. "雷峰塔" / "西湖大道88号"
+  businessDistrict: string;     // e.g. "西湖风景区"
+  fullAddress?: string;         // Street address kept as subtitle
   latitude?: number;
   longitude?: number;
   source?: LocationSource;
+  isLandmark?: boolean;
+  nearbyLandmarkNames?: string[];
   photoTakenAt?: string;
   geofenceRadiusMeters: number; // default 500m
   geofenceEnabled: boolean;
@@ -98,6 +100,8 @@ export interface MemoryCard {
   primaryActionLabel: string;
   secondaryActionLabel: string;
   syncVersion: number;
+  capturedAt?: string;          // EXIF DateTimeOriginal or capture timestamp ("2026-10-03 14:22")
+  capturedTimeLabel?: string;   // Friendly time/holiday label ("2026-10-03 · 国庆假期")
   updatedAtLabel: string;
 }
 

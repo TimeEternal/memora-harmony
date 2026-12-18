@@ -12,7 +12,11 @@ import {
 import {
   ByokAiService,
   MotivationEnrichResponse,
+  PoiCandidateItem,
   RecentMemoryHintPayload,
+  ResolvedPoiResponse,
+  RouteMemorySummaryPayload,
+  RouteVoiceIntentResponse,
 } from '../services/ai/ByokAiService';
 import { AuthService, SmsSendResult } from '../services/auth/AuthService';
 import {
@@ -93,6 +97,10 @@ struct Index {
   @State wavePhase: number = 0;
   @State captureLocalOnly: boolean = false;
   @State captureLocation: LocationContext | null = null;
+  @State capturedPhotoTakenAt: string = '';
+  @State capturedPhotoTakenLabel: string = '';
+  @State nearbyLandmarkChoices: string[] = [];
+  @State isResolvingPoi: boolean = false;
   @State captureNearbyCount: number = 0;
   @State captureSpaceId: string = '';
   @State aiDraft: AiCaptureDraft | null = null;
@@ -486,15 +494,75 @@ struct Index {
     this.globalOrbCommitted = true;
     this.clearGlobalOrbFallbackTimer();
     this.isGlobalOrbProcessing = true;
-    const intent: 'ask' | 'save' = forcedIntent ?? ContextEngineService.classifyVoiceIntent(spokenText);
-    this.globalOrbIntent = intent;
     const repo: LocalMemoryRepository = LocalMemoryRepository.getInstance();
+    const allMemories: MemoryCard[] = repo.getMemories();
+
+    // Use LIVE AWS AI (OpenRouter) to genuinely decide SAVE vs ASK + semantic recall!
+    let intent: 'ask' | 'save' = forcedIntent ?? ContextEngineService.classifyVoiceIntent(spokenText);
+    let aiMatchedIds: string[] = [];
+    let aiDirectAnswer: string | null = null;
+
+    if (forcedIntent === undefined) {
+      const memSummaries: RouteMemorySummaryPayload[] = allMemories.slice(0, 20).map((m: MemoryCard) => {
+        const s: RouteMemorySummaryPayload = {
+          memoryId: m.memoryId,
+          title: m.title,
+          userNote: m.userNote,
+          category: m.category,
+          locationName: m.location?.locationName,
+          capturedAt: m.capturedTimeLabel ?? m.capturedAt ?? m.updatedAtLabel,
+          urgencyBadge: m.urgencyBadge,
+        };
+        return s;
+      });
+      try {
+        const aiSvcRoute: ByokAiService = new ByokAiService();
+        const routeRes: RouteVoiceIntentResponse = await aiSvcRoute.routeVoiceIntentViaServer(
+          AppConfig.SERVER_BASE_URL,
+          spokenText,
+          memSummaries
+        );
+        intent = routeRes.intent;
+        aiMatchedIds = routeRes.matchedMemoryIds;
+        aiDirectAnswer = routeRes.directAnswer;
+      } catch (_err) {
+        // Offline / timeout -> keep sharpened local classifier decision cleanly
+      }
+    }
+
+    this.globalOrbIntent = intent;
 
     if (intent === 'ask') {
-      const ans: SmartSearchAnswer | null = ContextEngineService.smartSearchMemories(
-        spokenText,
-        repo.getMemories()
-      );
+      // Combine AI semantic matches with local smart search so recall is both intelligent and rock-solid
+      let ans: SmartSearchAnswer | null = null;
+      if (aiMatchedIds.length > 0) {
+        const aiCands: ScoredRecallCandidate[] = [];
+        for (let i: number = 0; i < aiMatchedIds.length; i++) {
+          const found: MemoryCard | undefined = repo.getMemoryById(aiMatchedIds[i]);
+          if (found !== undefined && found.lifecycle !== 'deleted') {
+            const c: ScoredRecallCandidate = {
+              card: found,
+              score: 20 - i * 3,
+              matchPercent: Math.max(70, 98 - i * 8),
+            };
+            aiCands.push(c);
+          }
+        }
+        if (aiCands.length > 0) {
+          ans = {
+            headline: `AI 语义召回：《${aiCands[0].card.title}》`,
+            detail: aiDirectAnswer ?? `为你从记忆库中找到 ${aiCands.length} 条最相关记录。`,
+            matchedCards: aiCands.map((c: ScoredRecallCandidate) => c.card),
+            candidates: aiCands,
+            isHighConfidence: aiCands.length === 1,
+          };
+        }
+      }
+
+      if (ans === null) {
+        ans = ContextEngineService.smartSearchMemories(spokenText, allMemories);
+      }
+
       this.isGlobalOrbProcessing = false;
       this.showGlobalVoiceOrb = false;
 
@@ -705,6 +773,10 @@ struct Index {
     this.isListeningVoice = false;
     this.captureLocalOnly = false;
     this.captureLocation = null;
+    this.capturedPhotoTakenAt = '';
+    this.capturedPhotoTakenLabel = '';
+    this.nearbyLandmarkChoices = [];
+    this.isResolvingPoi = false;
     this.captureNearbyCount = 0;
     this.captureSpaceId = '';
     this.aiDraft = null;
@@ -882,9 +954,12 @@ struct Index {
       this.capturedSandboxPath = picked.sandboxPath;
       this.capturedByteSize = picked.byteSize;
       this.capturedOcrText = picked.ocrText;
+      this.capturedPhotoTakenAt = picked.photoTakenAt ?? '';
+      this.capturedPhotoTakenLabel = picked.photoTakenLabel ?? '';
+      this.nearbyLandmarkChoices = [];
       this.dismissAiGhost = false;
 
-      // 1. Prioritize Photo EXIF GPS!
+      // 1. Prioritize Photo EXIF GPS + upgrade raw street ("xx区xx弄xx号") -> Scenic Landmark POI!
       if (picked.exifLocation !== undefined) {
         const exif: PhotoExifLocation = picked.exifLocation;
         const distMeters: number | undefined =
@@ -903,14 +978,55 @@ struct Index {
           latitude: exif.latitude,
           longitude: exif.longitude,
           source: 'photo_exif',
-          photoTakenAt: exif.takenAt,
+          isLandmark: false,
+          photoTakenAt: this.capturedPhotoTakenAt.length > 0 ? this.capturedPhotoTakenAt : exif.takenAt,
           geofenceRadiusMeters: 500,
           geofenceEnabled: true,
           distanceMeters: distMeters,
         };
         promptAction.showToast({
-          message: `已提取照片自带位置：${exif.placeName}`,
+          message: `已读出照片定位与时间，正在匹配景点/地标…`,
         });
+
+        // Upgrade street number -> real scenic landmark / POI via AWS Overpass/Nominatim
+        this.isResolvingPoi = true;
+        new ByokAiService()
+          .resolveScenicPoiViaServer(
+            AppConfig.SERVER_BASE_URL,
+            exif.latitude,
+            exif.longitude,
+            exif.fullAddress,
+            exif.businessDistrict
+          )
+          .then((poiRes: ResolvedPoiResponse) => {
+            this.isResolvingPoi = false;
+            if (!this.showCaptureSheet || this.captureLocation === null) {
+              return;
+            }
+            const candNames: string[] = poiRes.nearbyCandidates.map((c: PoiCandidateItem) => c.name);
+            this.nearbyLandmarkChoices = candNames;
+            if (poiRes.isLandmark && poiRes.poiName.length > 0) {
+              this.captureLocation = {
+                locationName: poiRes.poiName,
+                businessDistrict: poiRes.businessDistrict,
+                fullAddress: poiRes.streetAddress.length > 0 ? poiRes.streetAddress : exif.fullAddress,
+                latitude: exif.latitude,
+                longitude: exif.longitude,
+                source: 'photo_exif',
+                isLandmark: true,
+                nearbyLandmarkNames: candNames,
+                photoTakenAt: this.capturedPhotoTakenAt.length > 0 ? this.capturedPhotoTakenAt : exif.takenAt,
+                geofenceRadiusMeters: 500,
+                geofenceEnabled: true,
+                distanceMeters: distMeters,
+              };
+              this.triggerAiIntentGuess();
+              promptAction.showToast({ message: `已识别为地标「${poiRes.poiName}」` });
+            }
+          })
+          .catch(() => {
+            this.isResolvingPoi = false;
+          });
       } else if (this.lastGps !== null) {
         // Fallback: bind current device GPS if photo has no EXIF GPS (e.g. screenshot)
         this.captureLocation = {
@@ -1060,7 +1176,9 @@ struct Index {
       this.capturedOcrText,
       this.captureLocation ?? undefined,
       this.captureSpaceId,
-      effectiveDraft
+      effectiveDraft,
+      this.capturedPhotoTakenAt.length > 0 ? this.capturedPhotoTakenAt : undefined,
+      this.capturedPhotoTakenLabel.length > 0 ? this.capturedPhotoTakenLabel : undefined
     );
 
     const sandboxPath: string = this.capturedSandboxPath;
@@ -2318,51 +2436,137 @@ struct Index {
         .borderRadius(14)
         .backgroundColor(MemoraTheme.BG_CANVAS)
 
-        // 2. Photo EXIF GPS / Location Association Strip
-        Row({ space: 8 }) {
-          if (this.captureLocation !== null) {
-            Text(this.captureLocation.source === 'photo_exif' ? '照片自带定位' : '当前定位')
-              .fontSize(10.5)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(
-                this.captureLocation.source === 'photo_exif'
-                  ? MemoraTheme.ACCENT_MINT
-                  : '#2563EB'
+        // 2. Photo EXIF Scenic Landmark + Shooting Time Association Card
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            if (this.captureLocation !== null) {
+              Text(
+                this.captureLocation.isLandmark
+                  ? '景点/地标'
+                  : (this.captureLocation.source === 'photo_exif' ? '照片定位' : '当前定位')
               )
-              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-              .borderRadius(MemoraTheme.RADIUS_PILL)
-              .backgroundColor(
-                this.captureLocation.source === 'photo_exif'
-                  ? MemoraTheme.ACCENT_MINT_SOFT
-                  : '#EFF6FF'
-              )
-            Column({ space: 1 }) {
-              Text(this.captureLocation.locationName)
-                .fontSize(12.5)
+                .fontSize(10.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(
+                  this.captureLocation.isLandmark
+                    ? '#6D28D9'
+                    : (this.captureLocation.source === 'photo_exif' ? MemoraTheme.ACCENT_MINT : '#2563EB')
+                )
+                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                .borderRadius(MemoraTheme.RADIUS_PILL)
+                .backgroundColor(
+                  this.captureLocation.isLandmark
+                    ? '#EDE9FE'
+                    : (this.captureLocation.source === 'photo_exif' ? MemoraTheme.ACCENT_MINT_SOFT : '#EFF6FF')
+                )
+              Column({ space: 2 }) {
+                Text(
+                  this.isResolvingPoi
+                    ? `${this.captureLocation.locationName}（识别景点中…）`
+                    : this.captureLocation.locationName
+                )
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(MemoraTheme.INK_PRIMARY)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                if (this.captureLocation.isLandmark && this.captureLocation.fullAddress !== undefined) {
+                  Text(this.captureLocation.fullAddress)
+                    .fontSize(10.5)
+                    .fontColor(MemoraTheme.INK_MUTED)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                } else if (this.captureNearbyCount > 0) {
+                  Text(`自动关联附近 ${this.captureNearbyCount} 条记忆`)
+                    .fontSize(11)
+                    .fontColor(MemoraTheme.ACCENT_MINT)
+                }
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+            } else {
+              Text('未检测到照片位置')
+                .fontSize(12)
+                .fontColor(MemoraTheme.INK_MUTED)
+                .layoutWeight(1)
+              Text('关联当前位置 ›')
+                .fontSize(12)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(MemoraTheme.INK_PRIMARY)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (this.captureNearbyCount > 0) {
-                Text(`自动关联附近 ${this.captureNearbyCount} 条记忆`)
+                .onClick(() => {
+                  this.handleBindCurrentGpsInCapture();
+                })
+            }
+          }
+          .width('100%')
+
+          // Photo EXIF Shooting Time + Holiday Tag
+          if (this.capturedPhotoTakenLabel.length > 0 || this.capturedPhotoTakenAt.length > 0) {
+            Row({ space: 6 }) {
+              Text('拍摄时间')
+                .fontSize(10.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(MemoraTheme.INK_SECONDARY)
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                .borderRadius(MemoraTheme.RADIUS_PILL)
+                .backgroundColor(MemoraTheme.BG_SUBTLE)
+              Text(this.capturedPhotoTakenLabel.length > 0 ? this.capturedPhotoTakenLabel : this.capturedPhotoTakenAt)
+                .fontSize(11.5)
+                .fontColor(MemoraTheme.INK_PRIMARY)
+            }
+            .width('100%')
+          }
+
+          // 1-Tap Nearby Scenic Landmark Switcher Chips (when multiple POIs are adjacent)
+          if (this.nearbyLandmarkChoices.length > 1) {
+            Scroll() {
+              Row({ space: 6 }) {
+                Text('附近地标:')
                   .fontSize(11)
-                  .fontColor(MemoraTheme.ACCENT_MINT)
+                  .fontColor(MemoraTheme.INK_MUTED)
+                ForEach(this.nearbyLandmarkChoices, (poiName: string) => {
+                  Text(poiName)
+                    .fontSize(11)
+                    .fontWeight(
+                      this.captureLocation?.locationName === poiName ? FontWeight.Bold : FontWeight.Normal
+                    )
+                    .fontColor(
+                      this.captureLocation?.locationName === poiName
+                        ? MemoraTheme.INK_ON_DARK
+                        : MemoraTheme.INK_SECONDARY
+                    )
+                    .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                    .borderRadius(MemoraTheme.RADIUS_PILL)
+                    .backgroundColor(
+                      this.captureLocation?.locationName === poiName
+                        ? MemoraTheme.INK_PRIMARY
+                        : MemoraTheme.BG_CARD
+                    )
+                    .onClick(() => {
+                      if (this.captureLocation !== null) {
+                        this.captureLocation = {
+                          locationName: poiName,
+                          businessDistrict: poiName,
+                          fullAddress: this.captureLocation.fullAddress,
+                          latitude: this.captureLocation.latitude,
+                          longitude: this.captureLocation.longitude,
+                          source: this.captureLocation.source,
+                          isLandmark: true,
+                          nearbyLandmarkNames: this.nearbyLandmarkChoices,
+                          photoTakenAt: this.captureLocation.photoTakenAt,
+                          geofenceRadiusMeters: 500,
+                          geofenceEnabled: true,
+                          distanceMeters: this.captureLocation.distanceMeters,
+                        };
+                        this.triggerAiIntentGuess();
+                      }
+                    })
+                }, (poiName: string) => poiName)
               }
             }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-          } else {
-            Text('未检测到照片位置')
-              .fontSize(12)
-              .fontColor(MemoraTheme.INK_MUTED)
-              .layoutWeight(1)
-            Text('关联当前位置 ›')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(MemoraTheme.INK_PRIMARY)
-              .onClick(() => {
-                this.handleBindCurrentGpsInCapture();
-              })
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width('100%')
           }
         }
         .width('100%')

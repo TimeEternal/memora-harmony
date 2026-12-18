@@ -463,8 +463,25 @@ export class ContextEngineService {
       };
     }
 
-    // Default: If photo has EXIF GPS, anchor the draft right on the photo's real place!
+    // Default: If photo has EXIF GPS, anchor the draft right on the photo's real scenic landmark / place!
     if (photoLocation !== undefined) {
+      if (photoLocation.isLandmark) {
+        return {
+          scenarioLabel: `景点地标 · ${photoLocation.locationName}`,
+          motivationTag: '景点留念',
+          suggestedTitle: `${photoLocation.locationName} 打卡记录`,
+          suggestedNote: `拍摄于「${photoLocation.locationName}」，已按景点地标与拍摄时间归档，日后可按景点名或时间直接搜出`,
+          category: 'travel',
+          spaceId: 'space_personal',
+          spaceName: '我的拾忆',
+          isTemporary: false,
+          primaryActionLabel: '去导航',
+          secondaryActionLabel: '标记完成',
+          inferredLocationName: photoLocation.locationName,
+          inferredDistrict: photoLocation.businessDistrict,
+          sourceBadge: '景点地标智能识别',
+        };
+      }
       return {
         scenarioLabel: `地点拾忆 · ${photoLocation.businessDistrict}`,
         motivationTag: '地点记忆',
@@ -474,8 +491,8 @@ export class ContextEngineService {
         spaceId: 'space_personal',
         spaceName: '我的拾忆',
         isTemporary: false,
-        primaryActionLabel: '导航去这里',
-        secondaryActionLabel: '标记已办',
+        primaryActionLabel: '去导航',
+        secondaryActionLabel: '标记完成',
         inferredLocationName: photoLocation.locationName,
         inferredDistrict: photoLocation.businessDistrict,
         sourceBadge: '照片 EXIF 智能关联',
@@ -863,7 +880,7 @@ export class ContextEngineService {
       const m: MemoryCard = active[i];
       const tags: string = m.aiFields?.implicitTags ? m.aiFields.implicitTags.join(' ') : '';
       const haystack: string =
-        `${m.title} ${m.userNote} ${m.ocrText} ${m.spaceName} ${tags} ${m.location?.locationName ?? ''} ${m.location?.businessDistrict ?? ''} ${m.location?.fullAddress ?? ''} ${m.aiFields?.amountPaid ?? ''} ${m.aiFields?.pickupOrVoucherCode ?? ''}`.toLowerCase();
+        `${m.title} ${m.userNote} ${m.ocrText} ${m.spaceName} ${tags} ${m.capturedAt ?? ''} ${m.capturedTimeLabel ?? ''} ${m.updatedAtLabel} ${m.location?.locationName ?? ''} ${m.location?.businessDistrict ?? ''} ${m.location?.fullAddress ?? ''} ${m.aiFields?.amountPaid ?? ''} ${m.aiFields?.pickupOrVoucherCode ?? ''}`.toLowerCase();
 
       let score: number = 0;
       if (haystack.includes(qLower)) {
