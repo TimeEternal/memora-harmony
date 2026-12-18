@@ -1,4 +1,4 @@
-import { abilityAccessCtrl, common, Permissions, Want } from '@kit.AbilityKit';
+import { abilityAccessCtrl, bundleManager, common, Permissions, Want } from '@kit.AbilityKit';
 import { authentication } from '@kit.AccountKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
@@ -12,25 +12,53 @@ import { http } from '@kit.NetworkKit';
 import { pushService } from '@kit.PushKit';
 import { call } from '@kit.TelephonyKit';
 
+export interface PhotoExifLocation {
+  latitude: number;
+  longitude: number;
+  takenAt?: string;
+  placeName: string;
+  businessDistrict: string;
+  fullAddress: string;
+}
+
+export interface ResolvedAddress {
+  placeName: string;
+  businessDistrict: string;
+  fullAddress: string;
+}
+
 export interface PickedPhotoResult {
   sandboxPath: string;
   fileUri: string;
   byteSize: number;
   ocrText: string;
+  exifLocation?: PhotoExifLocation;
 }
 
 export interface GpsSnapshot {
   latitude: number;
   longitude: number;
+  resolvedAddress?: ResolvedAddress;
+}
+
+export type NavMapAppId = 'petal' | 'amap' | 'baidu' | 'tencent' | 'system_geo';
+
+export interface NavAppOption {
+  id: NavMapAppId;
+  name: string;
+  subtitle: string;
+  badgeColor: string;
+  installed: boolean;
 }
 
 /**
  * Unified HarmonyOS NEXT Native Kit Bridge:
- * - PhotoViewPicker + FileIO persistent sandbox copy
+ * - PhotoViewPicker (isOriginalSupported) + MEDIA_LOCATION EXIF GPS extraction + FileIO sandbox copy
+ * - Location Kit Reverse Geocoding (GPS -> real Chinese placeName / businessDistrict) + Haversine distance
+ * - Multi-App Map Navigation Picker (Petal Maps / AMap / Baidu / Tencent / System geo via canOpenLink)
  * - Core Vision Kit offline OCR
  * - Core Speech Kit real-time microphone ASR (recognitionMode: 0, Siri-style press-and-hold)
  * - Account Kit Huawei ID sign-in
- * - Location Kit GPS + Petal Maps / AMap native navigation
  * - TelephonyKit dialer + Pasteboard clipboard
  * - Push Kit device token + AWS S3 presigned PUT upload
  */
@@ -58,14 +86,241 @@ export class NativeKitsService {
   }
 
   /**
-   * 1. Pick screenshot via system PhotoViewPicker, copy to app sandbox, run offline OCR.
+   * Haversine distance in meters between two WGS84 coordinates.
+   */
+  static computeDistanceMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+    const rad: number = Math.PI / 180;
+    const dLat: number = (lat2 - lat1) * rad;
+    const dLng: number = (lng2 - lng1) * rad;
+    const a: number =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    const c: number = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return Math.round(6371000 * c);
+  }
+
+  /**
+   * Parse EXIF GPS coordinate string into decimal degrees.
+   * Supports HarmonyOS comma DMS ("30, 15, 32.45"), rational DMS ("30/1, 15/1, 3245/100"),
+   * symbol DMS ("30°15'32.45\""), and plain decimal ("30.259014").
+   */
+  static parseExifCoordinate(raw: string, ref: string): number | null {
+    const cleaned: string = raw.trim();
+    if (cleaned.length === 0 || cleaned === 'default_exif_value' || cleaned === '0, 0, 0') {
+      return null;
+    }
+
+    const tokens: string[] = cleaned
+      .replace(/[°'"″′]/g, ',')
+      .split(/[,;\s]+/)
+      .map((s: string) => s.trim())
+      .filter((s: string) => s.length > 0);
+
+    if (tokens.length === 0) {
+      return null;
+    }
+
+    const nums: number[] = [];
+    for (let i: number = 0; i < tokens.length; i++) {
+      const part: string = tokens[i];
+      if (part.includes('/')) {
+        const frac: string[] = part.split('/');
+        const num: number = parseFloat(frac[0]);
+        const den: number = parseFloat(frac[1]);
+        if (isNaN(num) || isNaN(den) || den === 0) {
+          return null;
+        }
+        nums.push(num / den);
+      } else {
+        const val: number = parseFloat(part);
+        if (isNaN(val)) {
+          return null;
+        }
+        nums.push(val);
+      }
+    }
+
+    let decimal: number = 0;
+    if (nums.length >= 3) {
+      decimal = Math.abs(nums[0]) + nums[1] / 60.0 + nums[2] / 3600.0;
+    } else if (nums.length === 2) {
+      decimal = Math.abs(nums[0]) + nums[1] / 60.0;
+    } else {
+      decimal = Math.abs(nums[0]);
+    }
+
+    if (decimal === 0 || isNaN(decimal) || decimal > 180) {
+      return null;
+    }
+
+    const refUpper: string = ref.trim().toUpperCase();
+    if (
+      refUpper === 'S' ||
+      refUpper === 'SOUTH' ||
+      refUpper === '83' ||
+      refUpper === 'W' ||
+      refUpper === 'WEST' ||
+      refUpper === '87' ||
+      nums[0] < 0
+    ) {
+      decimal = -decimal;
+    }
+
+    return Math.round(decimal * 1000000) / 1000000;
+  }
+
+  private static async readSingleExif(
+    imageSource: image.ImageSource,
+    key: image.PropertyKey
+  ): Promise<string> {
+    try {
+      const val: string = await imageSource.getImageProperty(key);
+      return val ? val.trim() : '';
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  /**
+   * Reverse-geocode GPS coordinates into human-readable Chinese placeName & businessDistrict.
+   */
+  static async reverseGeocode(latitude: number, longitude: number): Promise<ResolvedAddress> {
+    const fallbackCoord: string = `${Math.abs(latitude).toFixed(4)}°${latitude >= 0 ? 'N' : 'S'}, ${Math.abs(longitude).toFixed(4)}°${longitude >= 0 ? 'E' : 'W'}`;
+    try {
+      if (!geoLocationManager.isGeocoderAvailable()) {
+        return {
+          placeName: `拍摄地 (${fallbackCoord})`,
+          businessDistrict: '照片定位',
+          fullAddress: fallbackCoord,
+        };
+      }
+      const req: geoLocationManager.ReverseGeoCodeRequest = {
+        latitude,
+        longitude,
+        locale: 'zh',
+        maxItems: 1,
+      };
+      const results: Array<geoLocationManager.GeoAddress> =
+        await geoLocationManager.getAddressesFromLocation(req);
+      if (results.length > 0) {
+        const addr: geoLocationManager.GeoAddress = results[0];
+        const city: string = addr.locality ?? addr.administrativeArea ?? '';
+        const district: string = addr.subLocality ?? addr.subAdministrativeArea ?? city;
+        const road: string = addr.roadName ?? '';
+        const subRoad: string = addr.subRoadName ?? '';
+        const poi: string = addr.premises ?? '';
+        const desc: string =
+          addr.descriptions !== undefined && addr.descriptions.length > 0
+            ? addr.descriptions[0]
+            : (addr.placeName ?? '');
+
+        let shortPlace: string = '';
+        if (poi.length > 0) {
+          shortPlace = district.length > 0 ? `${district}·${poi}` : poi;
+        } else if (road.length > 0) {
+          shortPlace = `${district}${road}${subRoad}`;
+        } else if (desc.length > 0) {
+          shortPlace = desc.length > 22 ? desc.slice(0, 22) : desc;
+        } else if (district.length > 0) {
+          shortPlace = `${city}${district}`;
+        } else {
+          shortPlace = `拍摄地 (${fallbackCoord})`;
+        }
+
+        const businessDistrict: string = district.length > 0 ? district : (city.length > 0 ? city : '照片定位');
+        const fullAddress: string = desc.length > 0 ? desc : `${city}${district}${road}${subRoad}${poi}`;
+
+        return {
+          placeName: shortPlace,
+          businessDistrict,
+          fullAddress: fullAddress.length > 0 ? fullAddress : shortPlace,
+        };
+      }
+    } catch (_err) {
+      // Geocoder offline or timeout -> preserve exact coordinates cleanly
+    }
+    return {
+      placeName: `拍摄地 (${fallbackCoord})`,
+      businessDistrict: '照片定位',
+      fullAddress: fallbackCoord,
+    };
+  }
+
+  /**
+   * Extract EXIF GPS latitude/longitude + shooting timestamp from an open file descriptor.
+   */
+  static async extractExifLocationFromFd(fd: number): Promise<PhotoExifLocation | undefined> {
+    let imageSource: image.ImageSource | undefined = undefined;
+    try {
+      imageSource = image.createImageSource(fd);
+      const latRaw: string = await NativeKitsService.readSingleExif(
+        imageSource,
+        image.PropertyKey.GPS_LATITUDE
+      );
+      const lngRaw: string = await NativeKitsService.readSingleExif(
+        imageSource,
+        image.PropertyKey.GPS_LONGITUDE
+      );
+      if (latRaw.length === 0 || lngRaw.length === 0) {
+        return undefined;
+      }
+
+      const latRef: string = await NativeKitsService.readSingleExif(
+        imageSource,
+        image.PropertyKey.GPS_LATITUDE_REF
+      );
+      const lngRef: string = await NativeKitsService.readSingleExif(
+        imageSource,
+        image.PropertyKey.GPS_LONGITUDE_REF
+      );
+      const takenRaw: string = await NativeKitsService.readSingleExif(
+        imageSource,
+        image.PropertyKey.DATE_TIME_ORIGINAL
+      );
+
+      const lat: number | null = NativeKitsService.parseExifCoordinate(latRaw, latRef);
+      const lng: number | null = NativeKitsService.parseExifCoordinate(lngRaw, lngRef);
+      if (lat === null || lng === null) {
+        return undefined;
+      }
+
+      const resolved: ResolvedAddress = await NativeKitsService.reverseGeocode(lat, lng);
+      const formattedTakenAt: string | undefined =
+        takenRaw.length >= 16
+          ? `${takenRaw.slice(0, 10).replace(/:/g, '-')} ${takenRaw.slice(11, 16)}`
+          : (takenRaw.length > 0 ? takenRaw : undefined);
+
+      return {
+        latitude: lat,
+        longitude: lng,
+        takenAt: formattedTakenAt,
+        placeName: resolved.placeName,
+        businessDistrict: resolved.businessDistrict,
+        fullAddress: resolved.fullAddress,
+      };
+    } catch (_err) {
+      return undefined;
+    } finally {
+      if (imageSource !== undefined) {
+        imageSource.release();
+      }
+    }
+  }
+
+  /**
+   * 1. Pick photo via system PhotoViewPicker (with original EXIF support),
+   *    extract photo EXIF GPS + reverse geocode, copy to sandbox, and run offline OCR.
    */
   static async pickScreenshotAndRunOcr(
     context: common.UIAbilityContext
   ): Promise<PickedPhotoResult | null> {
+    // Request MEDIA_LOCATION gracefully so HarmonyOS preserves original EXIF GPS coordinates
+    await NativeKitsService.requestPermissions(context, ['ohos.permission.MEDIA_LOCATION']);
+
     const options: photoAccessHelper.PhotoSelectOptions = new photoAccessHelper.PhotoSelectOptions();
     options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
     options.maxSelectNumber = 1;
+    options.isOriginalSupported = true;
 
     const picker: photoAccessHelper.PhotoViewPicker = new photoAccessHelper.PhotoViewPicker();
     const result: photoAccessHelper.PhotoSelectResult = await picker.select(options);
@@ -92,6 +347,28 @@ export class NativeKitsService {
       fileIo.closeSync(destFile);
     }
 
+    // Try reading EXIF GPS directly from copied sandbox image first, then fallback to srcUri fd
+    let exifLocation: PhotoExifLocation | undefined = undefined;
+    const copiedCheck: fileIo.File = fileIo.openSync(destPath, fileIo.OpenMode.READ_ONLY);
+    try {
+      exifLocation = await NativeKitsService.extractExifLocationFromFd(copiedCheck.fd);
+    } finally {
+      fileIo.closeSync(copiedCheck);
+    }
+
+    if (exifLocation === undefined) {
+      try {
+        const srcCheck: fileIo.File = fileIo.openSync(srcUri, fileIo.OpenMode.READ_ONLY);
+        try {
+          exifLocation = await NativeKitsService.extractExifLocationFromFd(srcCheck.fd);
+        } finally {
+          fileIo.closeSync(srcCheck);
+        }
+      } catch (_err) {
+        // Ignore fallback error
+      }
+    }
+
     const stat: fileIo.Stat = fileIo.statSync(destPath);
     const ocrText: string = await NativeKitsService.runOnDeviceOcr(destPath);
 
@@ -100,6 +377,7 @@ export class NativeKitsService {
       fileUri: `file://${destPath}`,
       byteSize: stat.size,
       ocrText,
+      exifLocation,
     };
   }
 
@@ -152,7 +430,6 @@ export class NativeKitsService {
       return false;
     }
 
-    // Release any previous busy engine cleanly
     NativeKitsService.shutdownVoiceEngine();
 
     try {
@@ -202,7 +479,6 @@ export class NativeKitsService {
       };
       engine.setListener(listener);
 
-      // CRITICAL: recognitionMode: 0 instructs CoreSpeechKit to capture microphone audio directly
       const startExtra: Record<string, Object> = {
         'recognitionMode': 0,
         'vadBegin': 5000,
@@ -257,52 +533,194 @@ export class NativeKitsService {
     }
   }
 
+  private static safeCanOpenLink(link: string): boolean {
+    try {
+      return bundleManager.canOpenLink(link);
+    } catch (_err) {
+      return false;
+    }
+  }
+
   /**
-   * 4. Real Map Navigation (Huawei Petal Maps -> geo URI -> AMap / Browser fallback).
+   * 4A. Inspect installed navigation apps on the user's HarmonyOS phone via bundleManager.canOpenLink.
+   * Installed apps are sorted to the top so users can freely pick their preferred navigator.
    */
-  static async openMapNavigation(
+  static getAvailableMapApps(): NavAppOption[] {
+    const petalInstalled: boolean =
+      NativeKitsService.safeCanOpenLink('maps://navigation') ||
+      NativeKitsService.safeCanOpenLink('petalmaps://navigation');
+    const amapInstalled: boolean = NativeKitsService.safeCanOpenLink('amapuri://route/plan');
+    const baiduInstalled: boolean = NativeKitsService.safeCanOpenLink('baidumap://map/direction');
+    const tencentInstalled: boolean = NativeKitsService.safeCanOpenLink('qqmap://map/routeplan');
+    const geoInstalled: boolean = NativeKitsService.safeCanOpenLink('geo:0,0');
+
+    const all: NavAppOption[] = [
+      {
+        id: 'petal',
+        name: '花瓣地图',
+        subtitle: '华为鸿蒙原生导航',
+        badgeColor: '#007DFF',
+        installed: petalInstalled,
+      },
+      {
+        id: 'amap',
+        name: '高德地图',
+        subtitle: '驾车 / 步行 / 骑行路线',
+        badgeColor: '#1677FF',
+        installed: amapInstalled,
+      },
+      {
+        id: 'baidu',
+        name: '百度地图',
+        subtitle: '智能路线与实景导航',
+        badgeColor: '#2932E1',
+        installed: baiduInstalled,
+      },
+      {
+        id: 'tencent',
+        name: '腾讯地图',
+        subtitle: '精准定位与微信位置互通',
+        badgeColor: '#07C160',
+        installed: tencentInstalled,
+      },
+      {
+        id: 'system_geo',
+        name: '系统默认地图',
+        subtitle: '使用系统通用地理坐标打开',
+        badgeColor: '#5C606B',
+        installed: geoInstalled,
+      },
+    ];
+
+    const installedList: NavAppOption[] = all.filter((item: NavAppOption) => item.installed);
+    const otherList: NavAppOption[] = all.filter((item: NavAppOption) => !item.installed);
+    return installedList.concat(otherList);
+  }
+
+  /**
+   * 4B. Launch the specific navigation app chosen by the user from the Map Picker Sheet.
+   */
+  static async openSpecificMapApp(
     context: common.UIAbilityContext,
+    appId: NavMapAppId,
     destinationName: string,
     latitude?: number,
     longitude?: number
   ): Promise<boolean> {
     const encodedName: string = encodeURIComponent(destinationName);
+    const hasCoords: boolean = latitude !== undefined && longitude !== undefined;
     const candidates: Want[] = [];
 
-    // 1) Huawei Petal Maps navigation deep link
-    if (latitude !== undefined && longitude !== undefined) {
-      candidates.push({
-        action: 'ohos.want.action.viewData',
-        uri: `maps://navigation?daddr=${latitude},${longitude}&dname=${encodedName}`,
-      });
-      candidates.push({
-        action: 'ohos.want.action.viewData',
-        uri: `geo:${latitude},${longitude}?q=${encodedName}`,
-      });
+    if (appId === 'petal') {
+      if (hasCoords) {
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `maps://navigation?daddr=${latitude},${longitude}&dname=${encodedName}`,
+        });
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `petalmaps://navigation?daddr=${latitude},${longitude}&dname=${encodedName}`,
+        });
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `geo:${latitude},${longitude}?q=${encodedName}`,
+        });
+      } else {
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `maps://textSearch?q=${encodedName}`,
+        });
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `petalmaps://textSearch?q=${encodedName}`,
+        });
+      }
+    } else if (appId === 'amap') {
+      if (hasCoords) {
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `amapuri://route/plan/?dlat=${latitude}&dlon=${longitude}&dname=${encodedName}&dev=0&t=0`,
+        });
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          entities: ['entity.system.browsable'],
+          uri: `https://uri.amap.com/navigation?to=${longitude},${latitude},${encodedName}&mode=car&callnative=1`,
+        });
+      } else {
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `amapuri://poi?keywords=${encodedName}`,
+        });
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          entities: ['entity.system.browsable'],
+          uri: `https://uri.amap.com/search?keyword=${encodedName}`,
+        });
+      }
+    } else if (appId === 'baidu') {
+      if (hasCoords) {
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `baidumap://map/direction?destination=latlng:${latitude},${longitude}|name:${encodedName}&coord_type=wgs84&mode=driving`,
+        });
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          entities: ['entity.system.browsable'],
+          uri: `https://api.map.baidu.com/direction?destination=latlng:${latitude},${longitude}|name:${encodedName}&mode=driving&output=html&coord_type=wgs84`,
+        });
+      } else {
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `baidumap://map/geocoder?address=${encodedName}`,
+        });
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          entities: ['entity.system.browsable'],
+          uri: `https://api.map.baidu.com/geocoder?address=${encodedName}&output=html`,
+        });
+      }
+    } else if (appId === 'tencent') {
+      if (hasCoords) {
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `qqmap://map/routeplan?type=drive&to=${encodedName}&tocoord=${latitude},${longitude}&referer=memora`,
+        });
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          entities: ['entity.system.browsable'],
+          uri: `https://apis.map.qq.com/uri/v1/routeplan?type=drive&to=${encodedName}&tocoord=${latitude},${longitude}&referer=memora`,
+        });
+      } else {
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `qqmap://map/search?keyword=${encodedName}&referer=memora`,
+        });
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          entities: ['entity.system.browsable'],
+          uri: `https://apis.map.qq.com/uri/v1/search?keyword=${encodedName}&referer=memora`,
+        });
+      }
     } else {
-      candidates.push({
-        action: 'ohos.want.action.viewData',
-        uri: `maps://textSearch?q=${encodedName}`,
-      });
-      candidates.push({
-        action: 'ohos.want.action.viewData',
-        uri: `geo:0,0?q=${encodedName}`,
-      });
+      if (hasCoords) {
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `geo:${latitude},${longitude}?q=${encodedName}`,
+        });
+      } else {
+        candidates.push({
+          action: 'ohos.want.action.viewData',
+          uri: `geo:0,0?q=${encodedName}`,
+        });
+      }
     }
-
-    // 2) Universal AMap web fallback (always opens smoothly if no native map app matches)
-    candidates.push({
-      action: 'ohos.want.action.viewData',
-      entities: ['entity.system.browsable'],
-      uri: `https://uri.amap.com/search?keyword=${encodedName}`,
-    });
 
     for (let i: number = 0; i < candidates.length; i++) {
       try {
         await context.startAbility(candidates[i]);
         return true;
       } catch (_err) {
-        // Try next map scheme
+        // Try fallback URI
       }
     }
     return false;
@@ -363,9 +781,12 @@ export class NativeKitsService {
   }
 
   /**
-   * 8. Real Location Kit current coordinates.
+   * 8. Real Location Kit current coordinates + optional reverse geocoding.
    */
-  static async getCurrentGps(context: common.UIAbilityContext): Promise<GpsSnapshot | null> {
+  static async getCurrentGps(
+    context: common.UIAbilityContext,
+    withReverseGeocode: boolean = false
+  ): Promise<GpsSnapshot | null> {
     const granted: boolean = await NativeKitsService.requestPermissions(context, [
       'ohos.permission.APPROXIMATELY_LOCATION',
       'ohos.permission.LOCATION',
@@ -374,27 +795,40 @@ export class NativeKitsService {
       return null;
     }
 
+    let lat: number | null = null;
+    let lng: number | null = null;
     try {
       const req: geoLocationManager.SingleLocationRequest = {
         locatingPriority: geoLocationManager.LocatingPriority.PRIORITY_LOCATING_SPEED,
         locatingTimeoutMs: 8000,
       };
       const loc: geoLocationManager.Location = await geoLocationManager.getCurrentLocation(req);
-      return {
-        latitude: loc.latitude,
-        longitude: loc.longitude,
-      };
+      lat = loc.latitude;
+      lng = loc.longitude;
     } catch (_err) {
       try {
         const last: geoLocationManager.Location = geoLocationManager.getLastLocation();
-        return {
-          latitude: last.latitude,
-          longitude: last.longitude,
-        };
+        lat = last.latitude;
+        lng = last.longitude;
       } catch (_e2) {
         return null;
       }
     }
+
+    if (lat === null || lng === null) {
+      return null;
+    }
+
+    let resolvedAddress: ResolvedAddress | undefined = undefined;
+    if (withReverseGeocode) {
+      resolvedAddress = await NativeKitsService.reverseGeocode(lat, lng);
+    }
+
+    return {
+      latitude: lat,
+      longitude: lng,
+      resolvedAddress,
+    };
   }
 
   /**

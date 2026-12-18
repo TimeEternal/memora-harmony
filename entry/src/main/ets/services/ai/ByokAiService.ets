@@ -16,6 +16,37 @@ interface FreeExtractBody {
   userNote: string;
 }
 
+export interface RecentMemoryHintPayload {
+  memoryId: string;
+  title: string;
+  category: string;
+  locationName?: string;
+}
+
+interface MotivationEnrichBody {
+  voiceText: string;
+  ocrText: string;
+  hasLocalPhoto: boolean;
+  currentDistrict: string;
+  recentMemories: RecentMemoryHintPayload[];
+}
+
+export interface MotivationEnrichResponse {
+  title: string;
+  motivationTag: string;
+  motivationSummary: string;
+  entityName: string | null;
+  category: string;
+  matchedRecentMemoryId: string | null;
+  merchantOrPlace: string | null;
+  suggestedRemindHint: string | null;
+  implicitTags: string[];
+  coverImageUrl: string | null;
+  coverImageSource: string;
+  entitySnippet: string | null;
+  model: string;
+}
+
 const SENSITIVE_PATTERNS: RegExp[] = [
   /公民身份号码|居民身份证/,
   /\b\d{17}[\dXx]\b/,
@@ -138,6 +169,55 @@ export class ByokAiService {
       }
       const data = JSON.parse(String(resp.result)) as Record<string, Object>;
       return data['fields'] as ExtractedFields;
+    } finally {
+      req.destroy();
+    }
+  }
+
+  /**
+   * Voice-First Motivation Understanding & Auto Web Cover Photo enrichment.
+   * Works even before sign-in so users can just speak ("海底捞很好吃") and get motivation tags + web cover photo.
+   */
+  async enrichMotivationViaServer(
+    serverBaseUrl: string,
+    accessToken: string,
+    voiceText: string,
+    ocrText: string,
+    hasLocalPhoto: boolean,
+    currentDistrict: string,
+    recentMemories: RecentMemoryHintPayload[]
+  ): Promise<MotivationEnrichResponse> {
+    if (ByokAiService.isLikelySensitive(ocrText) || ByokAiService.isLikelySensitive(voiceText)) {
+      throw new Error('SENSITIVE_CONTENT_BLOCKED_FROM_CLOUD');
+    }
+
+    const body: MotivationEnrichBody = {
+      voiceText,
+      ocrText,
+      hasLocalPhoto,
+      currentDistrict,
+      recentMemories,
+    };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (accessToken.length > 0) {
+      headers['Authorization'] = `Bearer ${accessToken}`;
+    }
+
+    const req = http.createHttp();
+    try {
+      const resp = await req.request(`${serverBaseUrl.replace(/\/$/, '')}/v1/ai/enrich-motivation`, {
+        method: http.RequestMethod.POST,
+        header: headers,
+        extraData: JSON.stringify(body),
+        connectTimeout: 12000,
+        readTimeout: 20000,
+      });
+      if (resp.responseCode !== 200) {
+        throw new Error(`MOTIVATION_ENRICH_FAILED_${resp.responseCode}`);
+      }
+      return JSON.parse(String(resp.result)) as MotivationEnrichResponse;
     } finally {
       req.destroy();
     }

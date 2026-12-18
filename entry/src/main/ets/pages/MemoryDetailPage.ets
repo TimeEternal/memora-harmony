@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction, router } from '@kit.ArkUI';
 import { MemoryCard } from '../model/MemoraModels';
-import { NativeKitsService } from '../services/harmony/NativeKitsService';
+import { NativeKitsService, NavAppOption } from '../services/harmony/NativeKitsService';
 import { LocalMemoryRepository } from '../services/storage/LocalMemoryRepository';
 import { MemoraTheme } from '../theme/MemoraTheme';
 
@@ -9,18 +9,25 @@ interface DetailRouteParams {
   memoryId?: string;
   fromPushTitle?: string;
   fromPushBody?: string;
+  recallQuery?: string;
+  recallPeerIds?: string[];
 }
 
 @Entry
 @Component
 struct MemoryDetailPage {
   @State card: MemoryCard | undefined = undefined;
+  @State relatedCards: MemoryCard[] = [];
+  @State recallPeerCards: MemoryCard[] = [];
+  @State recallQueryText: string = '';
   @State pushBannerTitle: string = '';
   @State pushBannerBody: string = '';
   @State geofenceEnabled: boolean = false;
   @State activeThreadTab: string = 'latest';
   @State showOcrEvidence: boolean = false;
   @State showReminderPicker: boolean = false;
+  @State showNavPickerSheet: boolean = false;
+  @State mapAppOptions: NavAppOption[] = [];
   @State activeReminderLabel: string = '';
 
   aboutToAppear(): void {
@@ -33,10 +40,107 @@ struct MemoryDetailPage {
     this.activeReminderLabel = found?.urgencyBadge ?? '尚未设置';
     this.pushBannerTitle = params.fromPushTitle ?? '';
     this.pushBannerBody = params.fromPushBody ?? '';
+    this.recallQueryText = params.recallQuery ?? '';
+    const peers: MemoryCard[] = [];
+    if (params.recallPeerIds !== undefined && params.recallPeerIds.length > 0) {
+      for (let i: number = 0; i < params.recallPeerIds.length; i++) {
+        const p: MemoryCard | undefined = repo.getMemoryById(params.recallPeerIds[i]);
+        if (p !== undefined && p.memoryId !== found?.memoryId) {
+          peers.push(p);
+        }
+      }
+    }
+    this.recallPeerCards = peers;
+    this.loadRelatedMemories();
+  }
+
+  private loadRelatedMemories(): void {
+    if (this.card === undefined) {
+      this.relatedCards = [];
+      return;
+    }
+    const repo: LocalMemoryRepository = LocalMemoryRepository.getInstance();
+    const result: MemoryCard[] = [];
+    const seen: Set<string> = new Set<string>();
+    seen.add(this.card.memoryId);
+
+    if (this.card.relatedMemoryIds !== undefined) {
+      for (let i: number = 0; i < this.card.relatedMemoryIds.length; i++) {
+        const rel: MemoryCard | undefined = repo.getMemoryById(this.card.relatedMemoryIds[i]);
+        if (rel !== undefined && rel.lifecycle !== 'deleted' && !seen.has(rel.memoryId)) {
+          seen.add(rel.memoryId);
+          result.push(rel);
+        }
+      }
+    }
+
+    if (this.card.location !== undefined) {
+      const nearby: MemoryCard[] = repo.findNearbyMemories(
+        this.card.location.latitude,
+        this.card.location.longitude,
+        this.card.location.businessDistrict,
+        this.card.memoryId
+      );
+      for (let i: number = 0; i < nearby.length; i++) {
+        if (!seen.has(nearby[i].memoryId)) {
+          seen.add(nearby[i].memoryId);
+          result.push(nearby[i]);
+        }
+      }
+    }
+    this.relatedCards = result;
   }
 
   private getAbilityContext(): common.UIAbilityContext {
     return getContext(this) as common.UIAbilityContext;
+  }
+
+  private formatDistance(meters: number): string {
+    if (meters >= 1000) {
+      return `${(meters / 1000).toFixed(1)}km`;
+    }
+    return `${meters}m`;
+  }
+
+  private getLocationSourceLabel(): string {
+    const src: string | undefined = this.card?.location?.source;
+    if (src === 'photo_exif') {
+      return '照片自带定位';
+    }
+    if (src === 'device_gps') {
+      return '拍摄时定位';
+    }
+    if (src === 'manual') {
+      return '手动标注';
+    }
+    return '智能关联';
+  }
+
+  private openNavAppChooser(): void {
+    this.mapAppOptions = NativeKitsService.getAvailableMapApps();
+    this.showNavPickerSheet = true;
+  }
+
+  private async launchSelectedMapApp(option: NavAppOption): Promise<void> {
+    if (this.card === undefined) {
+      return;
+    }
+    this.showNavPickerSheet = false;
+    const targetAddr: string =
+      this.card.location?.locationName ?? this.card.location?.businessDistrict ?? this.card.title;
+    const ok: boolean = await NativeKitsService.openSpecificMapApp(
+      this.getAbilityContext(),
+      option.id,
+      targetAddr,
+      this.card.location?.latitude,
+      this.card.location?.longitude
+    );
+    if (!ok) {
+      await NativeKitsService.copyToClipboard(this.card.location?.fullAddress ?? targetAddr);
+      promptAction.showToast({
+        message: `未检测到${option.name}，已复制地址「${targetAddr}」`,
+      });
+    }
   }
 
   private handleToggleGeofence(): void {
@@ -56,18 +160,7 @@ struct MemoryDetailPage {
     }
 
     if (label.includes('导航')) {
-      const targetAddr: string =
-        this.card.location?.locationName ?? this.card.location?.businessDistrict ?? this.card.title;
-      const ok: boolean = await NativeKitsService.openMapNavigation(
-        this.getAbilityContext(),
-        targetAddr,
-        this.card.location?.latitude,
-        this.card.location?.longitude
-      );
-      if (!ok) {
-        await NativeKitsService.copyToClipboard(targetAddr);
-        promptAction.showToast({ message: `未检测到地图应用，已复制地址「${targetAddr}」` });
-      }
+      this.openNavAppChooser();
       return;
     }
 
@@ -108,7 +201,6 @@ struct MemoryDetailPage {
       return;
     }
 
-    // Default: copy structured summary to share with family/friends
     const shareText: string = `${this.card.title}\n备注：${this.card.userNote}${this.card.location ? `\n位置：${this.card.location.locationName}` : ''}`;
     await NativeKitsService.copyToClipboard(shareText);
     promptAction.showToast({ message: '已复制记忆摘要，可直接粘贴发给好友' });
@@ -121,6 +213,125 @@ struct MemoryDetailPage {
     }
     this.showReminderPicker = false;
     promptAction.showToast({ message: `已设定提醒：${label}` });
+  }
+
+  @Builder
+  private NavPickerSheetContent() {
+    Column({ space: 12 }) {
+      // Destination summary header
+      Row({ space: 10 }) {
+        Column({ space: 3 }) {
+          Text('选择地图导航')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(MemoraTheme.INK_PRIMARY)
+          Text(
+            this.card?.location?.fullAddress ??
+            this.card?.location?.locationName ??
+            this.card?.title ??
+            '目的地'
+          )
+            .fontSize(12.5)
+            .fontColor(MemoraTheme.INK_SECONDARY)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        if (this.card?.location?.latitude !== undefined && this.card?.location?.longitude !== undefined) {
+          Text('精确坐标')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(MemoraTheme.ACCENT_MINT)
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .borderRadius(MemoraTheme.RADIUS_PILL)
+            .backgroundColor(MemoraTheme.ACCENT_MINT_SOFT)
+        }
+      }
+      .width('100%')
+      .padding({ bottom: 4 })
+
+      // Map app choices
+      Column({ space: 8 }) {
+        ForEach(this.mapAppOptions, (opt: NavAppOption) => {
+          Row({ space: 12 }) {
+            Column() {
+              Text(opt.name.slice(0, 1))
+                .fontSize(14)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(MemoraTheme.INK_ON_DARK)
+            }
+            .width(36)
+            .height(36)
+            .borderRadius(10)
+            .backgroundColor(opt.badgeColor)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+
+            Column({ space: 2 }) {
+              Row({ space: 6 }) {
+                Text(opt.name)
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(MemoraTheme.INK_PRIMARY)
+                if (opt.installed) {
+                  Text('已安装')
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(MemoraTheme.ACCENT_MINT)
+                    .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                    .borderRadius(MemoraTheme.RADIUS_PILL)
+                    .backgroundColor(MemoraTheme.ACCENT_MINT_SOFT)
+                }
+              }
+              Text(opt.subtitle)
+                .fontSize(12)
+                .fontColor(MemoraTheme.INK_MUTED)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Text('›')
+              .fontSize(18)
+              .fontColor(MemoraTheme.INK_MUTED)
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+          .borderRadius(14)
+          .backgroundColor(MemoraTheme.BG_CANVAS)
+          .onClick(() => {
+            this.launchSelectedMapApp(opt);
+          })
+        }, (opt: NavAppOption) => opt.id)
+      }
+      .width('100%')
+
+      // Copy Address Fallback Button
+      Button('复制目的地地址')
+        .width('100%')
+        .height(44)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(MemoraTheme.INK_PRIMARY)
+        .backgroundColor(MemoraTheme.BG_SUBTLE)
+        .borderRadius(MemoraTheme.RADIUS_PILL)
+        .onClick(async () => {
+          const addr: string =
+            this.card?.location?.fullAddress ??
+            this.card?.location?.locationName ??
+            this.card?.title ??
+            '';
+          if (addr.length > 0) {
+            await NativeKitsService.copyToClipboard(addr);
+            promptAction.showToast({ message: `已复制地址：${addr}` });
+          }
+          this.showNavPickerSheet = false;
+        })
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    .backgroundColor(MemoraTheme.BG_CARD)
   }
 
   @Builder
@@ -177,6 +388,15 @@ struct MemoryDetailPage {
             Stack({ alignContent: Alignment.TopStart }) {
               if (this.card.localImageUri.length > 0 && this.activeThreadTab === 'latest') {
                 Image(this.card.localImageUri)
+                  .width('100%')
+                  .height(330)
+                  .objectFit(ImageFit.Cover)
+              } else if (
+                this.card.remoteImageUrl !== undefined &&
+                this.card.remoteImageUrl.length > 0 &&
+                this.activeThreadTab === 'latest'
+              ) {
+                Image(this.card.remoteImageUrl)
                   .width('100%')
                   .height(330)
                   .objectFit(ImageFit.Cover)
@@ -289,6 +509,31 @@ struct MemoryDetailPage {
                 .width('100%')
               }
 
+              // Motivation Tag & Image Source Pill Row
+              if (this.card.motivationTag !== undefined || this.card.imageSourceLabel !== undefined) {
+                Row({ space: 8 }) {
+                  if (this.card.motivationTag !== undefined && this.card.motivationTag.length > 0) {
+                    Text(`动机 · ${this.card.motivationTag}`)
+                      .fontSize(11.5)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor('#6D28D9')
+                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                      .borderRadius(MemoraTheme.RADIUS_PILL)
+                      .backgroundColor('#EDE9FE')
+                  }
+                  if (this.card.imageSourceLabel !== undefined && this.card.imageSourceLabel.length > 0) {
+                    Text(this.card.imageSourceLabel)
+                      .fontSize(11)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(MemoraTheme.INK_SECONDARY)
+                      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                      .borderRadius(MemoraTheme.RADIUS_PILL)
+                      .backgroundColor(MemoraTheme.BG_SUBTLE)
+                  }
+                }
+                .width('100%')
+              }
+
               // Coral vertical bar + Large User Voice Quote
               Row({ space: 10 }) {
                 Column()
@@ -308,24 +553,72 @@ struct MemoryDetailPage {
 
               Divider().color(MemoraTheme.BORDER_HAIRLINE)
 
+              // Location Card with Photo EXIF Provenance & Tap -> Multi-App Map Picker
               if (this.card.location !== undefined) {
-                Row() {
-                  Text('位置')
-                    .fontSize(14)
-                    .fontColor(MemoraTheme.INK_MUTED)
-                  Blank()
-                  Text(
-                    this.card.location.distanceMeters !== undefined
-                      ? `${this.card.location.locationName} · ${this.card.location.distanceMeters}m`
-                      : this.card.location.locationName
-                  )
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(MemoraTheme.INK_PRIMARY)
+                Column({ space: 8 }) {
+                  Row() {
+                    Row({ space: 6 }) {
+                      Text('关联位置')
+                        .fontSize(14)
+                        .fontColor(MemoraTheme.INK_MUTED)
+                      Text(this.getLocationSourceLabel())
+                        .fontSize(10.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(
+                          this.card.location.source === 'photo_exif'
+                            ? MemoraTheme.ACCENT_MINT
+                            : MemoraTheme.INK_SECONDARY
+                        )
+                        .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                        .borderRadius(MemoraTheme.RADIUS_PILL)
+                        .backgroundColor(
+                          this.card.location.source === 'photo_exif'
+                            ? MemoraTheme.ACCENT_MINT_SOFT
+                            : MemoraTheme.BG_SUBTLE
+                        )
+                    }
+                    Blank()
+                    Text('选择导航 ›')
+                      .fontSize(13)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(MemoraTheme.INK_PRIMARY)
+                  }
+                  .width('100%')
+
+                  Row({ space: 8 }) {
+                    Column({ space: 3 }) {
+                      Text(
+                        this.card.location.distanceMeters !== undefined
+                          ? `${this.card.location.locationName} · ${this.formatDistance(this.card.location.distanceMeters)}`
+                          : this.card.location.locationName
+                      )
+                        .fontSize(15)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(MemoraTheme.INK_PRIMARY)
+                      if (this.card.location.fullAddress !== undefined && this.card.location.fullAddress.length > 0) {
+                        Text(this.card.location.fullAddress)
+                          .fontSize(12)
+                          .fontColor(MemoraTheme.INK_MUTED)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
+                      if (this.card.location.photoTakenAt !== undefined) {
+                        Text(`照片拍摄时间：${this.card.location.photoTakenAt}`)
+                          .fontSize(11.5)
+                          .fontColor(MemoraTheme.INK_MUTED)
+                      }
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
+                  }
+                  .width('100%')
+                  .padding(12)
+                  .borderRadius(12)
+                  .backgroundColor(MemoraTheme.BG_CANVAS)
                 }
                 .width('100%')
                 .onClick(() => {
-                  this.executeRealAction('导航');
+                  this.openNavAppChooser();
                 })
 
                 Row() {
@@ -339,7 +632,7 @@ struct MemoryDetailPage {
                       .height(7)
                       .borderRadius(4)
                       .backgroundColor(this.geofenceEnabled ? MemoraTheme.ACCENT_MINT : MemoraTheme.INK_MUTED)
-                    Text(this.geofenceEnabled ? '已开启' : '已关闭')
+                    Text(this.geofenceEnabled ? '到达附近自动提醒' : '已关闭')
                       .fontSize(14)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.geofenceEnabled ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
@@ -347,6 +640,54 @@ struct MemoryDetailPage {
                   .onClick(() => {
                     this.handleToggleGeofence();
                   })
+                }
+                .width('100%')
+              }
+
+              // Nearby / Auto-Associated Related Memories Section
+              if (this.relatedCards.length > 0) {
+                Column({ space: 8 }) {
+                  Text(`附近关联记忆 (${this.relatedCards.length})`)
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(MemoraTheme.INK_MUTED)
+                    .width('100%')
+
+                  ForEach(this.relatedCards, (rel: MemoryCard) => {
+                    Row({ space: 10 }) {
+                      Column()
+                        .width(6)
+                        .height(28)
+                        .borderRadius(3)
+                        .backgroundColor(MemoraTheme.ACCENT_MINT)
+                      Column({ space: 2 }) {
+                        Text(rel.title)
+                          .fontSize(14)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(MemoraTheme.INK_PRIMARY)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        Text(`${rel.location?.locationName ?? rel.spaceName} · ${rel.updatedAtLabel}`)
+                          .fontSize(11.5)
+                          .fontColor(MemoraTheme.INK_MUTED)
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1)
+                      Text('查看 ›')
+                        .fontSize(12.5)
+                        .fontColor(MemoraTheme.INK_SECONDARY)
+                    }
+                    .width('100%')
+                    .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+                    .borderRadius(12)
+                    .backgroundColor(MemoraTheme.BG_CANVAS)
+                    .onClick(() => {
+                      router.pushUrl({
+                        url: 'pages/MemoryDetailPage',
+                        params: { memoryId: rel.memoryId },
+                      });
+                    })
+                  }, (rel: MemoryCard) => rel.memoryId)
                 }
                 .width('100%')
               }
@@ -379,6 +720,7 @@ struct MemoryDetailPage {
               })
               .bindSheet($$this.showReminderPicker, this.ReminderSheetContent(), {
                 detents: [SheetSize.MEDIUM],
+                showClose: false,
                 backgroundColor: MemoraTheme.BG_CARD,
                 dragBar: true,
               })
@@ -471,7 +813,119 @@ struct MemoryDetailPage {
         .scrollBar(BarState.Off)
         .backgroundColor(MemoraTheme.BG_CARD)
 
-        // Pinned Bottom Action Bar (Real Native Map / Dial / Copy / Archive)
+        // Mini-Dock: Other Ranked Recall Candidates (when entered via Siri Orb voice ASK)
+        if (this.recallPeerCards.length > 0) {
+          Column({ space: 6 }) {
+            Row({ space: 6 }) {
+              Text('✦ 其他相关记忆')
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#6D28D9')
+              if (this.recallQueryText.length > 0) {
+                Text(`“${this.recallQueryText}”`)
+                  .fontSize(11)
+                  .fontColor(MemoraTheme.INK_MUTED)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+              }
+            }
+            .width('100%')
+
+            Scroll() {
+              Row({ space: 8 }) {
+                ForEach(this.recallPeerCards, (peer: MemoryCard) => {
+                  Row({ space: 8 }) {
+                    if (peer.localImageUri.length > 0) {
+                      Image(peer.localImageUri)
+                        .width(34)
+                        .height(34)
+                        .borderRadius(8)
+                        .objectFit(ImageFit.Cover)
+                    } else if (peer.remoteImageUrl !== undefined && peer.remoteImageUrl.length > 0) {
+                      Image(peer.remoteImageUrl)
+                        .width(34)
+                        .height(34)
+                        .borderRadius(8)
+                        .objectFit(ImageFit.Cover)
+                    } else if (peer.visualKind === 'photo_food') {
+                      Image($r('app.media.sample_yakiniku'))
+                        .width(34)
+                        .height(34)
+                        .borderRadius(8)
+                        .objectFit(ImageFit.Cover)
+                    } else if (peer.visualKind === 'photo_desk') {
+                      Image($r('app.media.sample_desk'))
+                        .width(34)
+                        .height(34)
+                        .borderRadius(8)
+                        .objectFit(ImageFit.Cover)
+                    } else {
+                      Column() {
+                        Text(peer.title.slice(0, 1))
+                          .fontSize(12)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(MemoraTheme.INK_PRIMARY)
+                      }
+                      .width(34)
+                      .height(34)
+                      .borderRadius(8)
+                      .backgroundColor(MemoraTheme.BG_SUBTLE)
+                      .justifyContent(FlexAlign.Center)
+                      .alignItems(HorizontalAlign.Center)
+                    }
+
+                    Column({ space: 2 }) {
+                      Text(peer.title)
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(MemoraTheme.INK_PRIMARY)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .constraintSize({ maxWidth: 132 })
+                      Text(peer.location?.locationName ?? peer.spaceName)
+                        .fontSize(10.5)
+                        .fontColor(MemoraTheme.INK_MUTED)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .constraintSize({ maxWidth: 132 })
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                  }
+                  .padding({ left: 8, right: 10, top: 6, bottom: 6 })
+                  .borderRadius(12)
+                  .backgroundColor(MemoraTheme.BG_CANVAS)
+                  .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
+                  .onClick(() => {
+                    const currentId: string = this.card?.memoryId ?? '';
+                    const nextPeers: MemoryCard[] = this.recallPeerCards.filter(
+                      (c: MemoryCard) => c.memoryId !== peer.memoryId
+                    );
+                    if (this.card !== undefined) {
+                      nextPeers.push(this.card);
+                    }
+                    this.card = peer;
+                    this.geofenceEnabled = peer.location?.geofenceEnabled ?? false;
+                    this.activeReminderLabel = peer.urgencyBadge ?? '尚未设置';
+                    this.recallPeerCards = nextPeers;
+                    if (currentId.length > 0) {
+                      this.loadRelatedMemories();
+                    }
+                  })
+                }, (peer: MemoryCard) => peer.memoryId)
+              }
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width('100%')
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .backgroundColor('#FAFAFF')
+          .border({ width: { top: 0.5 }, color: '#E9E5FF' })
+        }
+
+        // Pinned Bottom Action Bar (Multi-App Navigation Sheet bound to Primary Button)
         Row({ space: 12 }) {
           Button(this.card.primaryActionLabel)
             .layoutWeight(1)
@@ -483,6 +937,13 @@ struct MemoryDetailPage {
             .borderRadius(MemoraTheme.RADIUS_PILL)
             .onClick(() => {
               this.executeRealAction(this.card!.primaryActionLabel);
+            })
+            .bindSheet($$this.showNavPickerSheet, this.NavPickerSheetContent(), {
+              detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+              preferType: SheetType.BOTTOM,
+              showClose: false,
+              backgroundColor: MemoraTheme.BG_CARD,
+              dragBar: true,
             })
 
           Button(this.card.secondaryActionLabel)

@@ -19,6 +19,10 @@
     {
       "name": "perm_mic_reason",
       "value": "用于在选图后通过语音输入一句话快速记录保存原因"
+    },
+    {
+      "name": "perm_media_location_reason",
+      "value": "用于读取你选中照片自带的拍摄地理位置信息，自动关联地点与附近记忆"
     }
   ]
 }

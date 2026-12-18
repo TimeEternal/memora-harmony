@@ -8,7 +8,19 @@ export type SpaceRole = 'owner' | 'editor' | 'viewer';
 export type MemoryPrivacy = 'cloud' | 'local_only';
 export type MemoryLifecycle = 'active' | 'archived' | 'temp' | 'deleted';
 export type MemoryRelationType = 'supersedes' | 'supplement' | 'same_topic';
-export type MemoryCategory = 'coupon' | 'dining' | 'notice' | 'order' | 'pickup' | 'reference' | 'other';
+export type MemoryCategory =
+  | 'coupon'
+  | 'dining'
+  | 'notice'
+  | 'order'
+  | 'pickup'
+  | 'parking'
+  | 'ticket'
+  | 'medical'
+  | 'travel'
+  | 'recipe'
+  | 'reference'
+  | 'other';
 export type CardVisualKind = 'photo_food' | 'voucher' | 'photo_desk' | 'notice_stack' | 'pickup_code' | 'private_id';
 
 export interface SpaceItem {
@@ -21,11 +33,16 @@ export interface SpaceItem {
   syncVersion: number;
 }
 
+export type LocationSource = 'photo_exif' | 'device_gps' | 'inferred' | 'manual';
+
 export interface LocationContext {
   locationName: string;         // e.g. "西湖大道88号"
   businessDistrict: string;     // e.g. "西湖商圈"
+  fullAddress?: string;
   latitude?: number;
   longitude?: number;
+  source?: LocationSource;
+  photoTakenAt?: string;
   geofenceRadiusMeters: number; // default 500m
   geofenceEnabled: boolean;
   distanceMeters?: number;      // computed dynamically against current GPS
@@ -66,12 +83,16 @@ export interface MemoryCard {
   heroHeadline: string;         // Visual overlay headline for non-photo cards (e.g., "¥198 双人餐")
   heroSubline: string;
   title: string;
+  motivationTag?: string;       // e.g. "想吃探店", "带爸妈去", "停车防忘"
   userNote: string;
   attachedUrl?: string;
   localImageUri: string;
+  remoteImageUrl?: string;      // AI auto-fetched web cover photo (S3 presigned or Baike)
+  imageSourceLabel?: string;    // "相册原图" | "关联刚拍照片" | "AI 联网配图"
   ocrText: string;
   urgencyBadge?: string;        // e.g. "剩2天预约"
   location?: LocationContext;
+  relatedMemoryIds?: string[];  // Auto-associated nearby or same-topic memories
   aiFields?: ExtractedFields;
   userFields?: ExtractedFields;
   primaryActionLabel: string;

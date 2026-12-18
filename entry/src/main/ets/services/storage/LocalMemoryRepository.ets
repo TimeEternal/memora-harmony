@@ -1,9 +1,10 @@
-import { MemoryCard, SpaceItem, VoiceParsePreview } from '../../model/MemoraModels';
-import { ContextEngineService } from '../harmony/ContextEngineService';
+import { CardVisualKind, LocationContext, MemoryCard, SpaceItem } from '../../model/MemoraModels';
+import { AiCaptureDraft, ContextEngineService } from '../harmony/ContextEngineService';
+import { NativeKitsService } from '../harmony/NativeKitsService';
 
 /**
- * Local-First prototype repository backing the Xiaohongshu x Dewu 2-column masonry feed.
- * Persists changes immediately in memory (ready to wire directly to @kit.ArkData RelationalStore).
+ * Local-First prototype repository backing the Xiaohongshu x Dewu 2-column masonry feed
+ * and flagship Spaces hub.
  */
 export class LocalMemoryRepository {
   private static instance: LocalMemoryRepository | null = null;
@@ -74,10 +75,15 @@ export class LocalMemoryRepository {
         location: {
           locationName: '西湖大道88号',
           businessDistrict: '西湖商圈',
+          fullAddress: '浙江省杭州市上城区西湖大道88号',
+          latitude: 30.2512,
+          longitude: 120.1684,
+          source: 'photo_exif',
           geofenceRadiusMeters: 500,
           geofenceEnabled: true,
           distanceMeters: 380,
         },
+        relatedMemoryIds: ['mem_voucher'],
         aiFields: {
           phoneNumber: '0571-87654321',
           implicitTags: ['烤肉', '聚餐', '家庭聚餐', '西湖'],
@@ -110,10 +116,15 @@ export class LocalMemoryRepository {
         location: {
           locationName: '西湖湖滨银泰',
           businessDistrict: '西湖商圈',
+          fullAddress: '浙江省杭州市上城区延安路258号湖滨银泰in77',
+          latitude: 30.2554,
+          longitude: 120.1636,
+          source: 'inferred',
           geofenceRadiusMeters: 500,
           geofenceEnabled: true,
           distanceMeters: 520,
         },
+        relatedMemoryIds: ['mem_yakiniku'],
         aiFields: {
           expiryDate: '12-31',
           expiryYearConfirmed: false,
@@ -149,6 +160,10 @@ export class LocalMemoryRepository {
         location: {
           locationName: '第六空间家居馆 B2',
           businessDistrict: '城北家居商圈',
+          fullAddress: '浙江省杭州市拱墅区秋涛北路第六空间家居馆',
+          latitude: 30.2896,
+          longitude: 120.2015,
+          source: 'photo_exif',
           geofenceRadiusMeters: 500,
           geofenceEnabled: true,
         },
@@ -182,6 +197,7 @@ export class LocalMemoryRepository {
         location: {
           locationName: '小区3楼物业中心',
           businessDistrict: '小区附近',
+          source: 'inferred',
           geofenceRadiusMeters: 300,
           geofenceEnabled: false,
         },
@@ -212,6 +228,7 @@ export class LocalMemoryRepository {
         location: {
           locationName: '清风苑南门驿站',
           businessDistrict: '小区附近',
+          source: 'inferred',
           geofenceRadiusMeters: 150,
           geofenceEnabled: true,
           distanceMeters: 90,
@@ -255,24 +272,154 @@ export class LocalMemoryRepository {
     return this.spaces.slice();
   }
 
+  mergeCloudSpaces(cloudSpaces: SpaceItem[]): void {
+    if (cloudSpaces.length === 0) {
+      return;
+    }
+    const map: Map<string, SpaceItem> = new Map<string, SpaceItem>();
+    for (let i: number = 0; i < cloudSpaces.length; i++) {
+      map.set(cloudSpaces[i].spaceId, cloudSpaces[i]);
+    }
+    for (let i: number = 0; i < this.spaces.length; i++) {
+      if (!map.has(this.spaces[i].spaceId)) {
+        map.set(this.spaces[i].spaceId, this.spaces[i]);
+      }
+    }
+    this.spaces = Array.from(map.values());
+  }
+
+  addSpace(sp: SpaceItem): void {
+    const exists: boolean = this.spaces.some((s: SpaceItem) => s.spaceId === sp.spaceId);
+    if (!exists) {
+      this.spaces.unshift(sp);
+    }
+  }
+
   getMemories(): MemoryCard[] {
     return this.memories.filter((m: MemoryCard) => m.lifecycle !== 'deleted');
+  }
+
+  getActiveMemories(): MemoryCard[] {
+    return this.memories.filter(
+      (m: MemoryCard) => m.lifecycle !== 'deleted' && m.lifecycle !== 'archived'
+    );
   }
 
   getMemoryById(memoryId: string): MemoryCard | undefined {
     return this.memories.find((m: MemoryCard) => m.memoryId === memoryId);
   }
 
-  searchMemories(query: string, tab: string, filterPill: string): MemoryCard[] {
+  getSpaceMemoryCount(spaceId: string): number {
+    return this.getActiveMemories().filter((m: MemoryCard) => m.spaceId === spaceId).length;
+  }
+
+  getSpaceCoverCard(spaceId: string): MemoryCard | undefined {
+    const list: MemoryCard[] = this.getActiveMemories().filter(
+      (m: MemoryCard) => m.spaceId === spaceId
+    );
+    const withPhoto: MemoryCard | undefined = list.find(
+      (m: MemoryCard) =>
+        m.localImageUri.length > 0 || m.visualKind === 'photo_food' || m.visualKind === 'photo_desk'
+    );
+    return withPhoto ?? list[0];
+  }
+
+  getLocatedMemoryCount(): number {
+    return this.getActiveMemories().filter((m: MemoryCard) => m.location !== undefined).length;
+  }
+
+  getPrivateMemoryCount(): number {
+    return this.getActiveMemories().filter((m: MemoryCard) => m.privacy === 'local_only').length;
+  }
+
+  /**
+   * Recompute dynamic distances against current GPS so cards reflect real proximity.
+   */
+  updateDistancesAgainstGps(userLat: number, userLng: number): void {
+    for (let i: number = 0; i < this.memories.length; i++) {
+      const loc: LocationContext | undefined = this.memories[i].location;
+      if (loc !== undefined && loc.latitude !== undefined && loc.longitude !== undefined) {
+        loc.distanceMeters = NativeKitsService.computeDistanceMeters(
+          userLat,
+          userLng,
+          loc.latitude,
+          loc.longitude
+        );
+      }
+    }
+  }
+
+  /**
+   * Find existing memories geographically close (<= 2000m) or within the same business district.
+   */
+  findNearbyMemories(
+    latitude?: number,
+    longitude?: number,
+    businessDistrict?: string,
+    excludeMemoryId?: string
+  ): MemoryCard[] {
+    const active: MemoryCard[] = this.getActiveMemories();
+    const matched: MemoryCard[] = [];
+    for (let i: number = 0; i < active.length; i++) {
+      const m: MemoryCard = active[i];
+      if (m.memoryId === excludeMemoryId || m.privacy === 'local_only' || m.location === undefined) {
+        continue;
+      }
+      let isNear: boolean = false;
+      if (
+        latitude !== undefined &&
+        longitude !== undefined &&
+        m.location.latitude !== undefined &&
+        m.location.longitude !== undefined
+      ) {
+        const dist: number = NativeKitsService.computeDistanceMeters(
+          latitude,
+          longitude,
+          m.location.latitude,
+          m.location.longitude
+        );
+        if (dist <= 2000) {
+          isNear = true;
+        }
+      }
+      if (
+        !isNear &&
+        businessDistrict !== undefined &&
+        businessDistrict.length > 0 &&
+        businessDistrict !== '照片定位' &&
+        m.location.businessDistrict.length > 0
+      ) {
+        if (
+          m.location.businessDistrict.includes(businessDistrict) ||
+          businessDistrict.includes(m.location.businessDistrict)
+        ) {
+          isNear = true;
+        }
+      }
+      if (isNear) {
+        matched.push(m);
+      }
+    }
+    return matched;
+  }
+
+  searchMemories(
+    query: string,
+    tab: string,
+    filterPill: string,
+    spaceIdFilter: string = ''
+  ): MemoryCard[] {
     const q: string = query.trim().toLowerCase();
     const synonymQ: string = q.replace('烤肉', '烧肉').replace('聚会', '聚餐');
 
     return this.getMemories().filter((m: MemoryCard) => {
       if (m.lifecycle === 'archived') {
-        // Archived items still appear when user explicitly searches
         if (q.length === 0) {
           return false;
         }
+      }
+      if (spaceIdFilter.length > 0 && m.spaceId !== spaceIdFilter) {
+        return false;
       }
       if (tab === 'shared' && !m.isSharedSpace) {
         return false;
@@ -312,7 +459,7 @@ export class LocalMemoryRepository {
         return true;
       }
       const haystack: string =
-        `${m.title} ${m.userNote} ${m.ocrText} ${m.spaceName} ${m.location?.locationName ?? ''} ${m.location?.businessDistrict ?? ''}`.toLowerCase();
+        `${m.title} ${m.userNote} ${m.ocrText} ${m.spaceName} ${m.location?.locationName ?? ''} ${m.location?.businessDistrict ?? ''} ${m.location?.fullAddress ?? ''}`.toLowerCase();
       return haystack.includes(q) || haystack.includes(synonymQ);
     });
   }
@@ -323,47 +470,160 @@ export class LocalMemoryRepository {
     localOnly: boolean,
     localImageUri: string = '',
     ocrText: string = '',
-    latitude?: number,
-    longitude?: number
+    resolvedLocation?: LocationContext,
+    preferredSpaceId?: string,
+    aiDraft?: AiCaptureDraft
   ): MemoryCard {
-    const parsed: VoiceParsePreview = ContextEngineService.inferFromVoiceSentence(voiceNote);
+    const draft: AiCaptureDraft =
+      aiDraft ?? ContextEngineService.inferCaptureDraft(ocrText, voiceNote, resolvedLocation);
     const id: string = `mem_${Date.now()}`;
-    const isShared: boolean = !localOnly && parsed.inferredSpaceId !== 'space_personal';
+
+    // Resolve target space
+    let targetSpaceId: string = localOnly ? 'space_personal' : draft.spaceId;
+    let targetSpaceName: string = localOnly ? '我的拾忆' : draft.spaceName;
+    let isShared: boolean = !localOnly && targetSpaceId !== 'space_personal';
+
+    if (!localOnly && preferredSpaceId !== undefined && preferredSpaceId.length > 0) {
+      const chosenSpace: SpaceItem | undefined = this.spaces.find(
+        (s: SpaceItem) => s.spaceId === preferredSpaceId
+      );
+      if (chosenSpace !== undefined) {
+        targetSpaceId = chosenSpace.spaceId;
+        targetSpaceName = chosenSpace.name;
+        isShared = chosenSpace.spaceType === 'shared';
+      }
+    }
+
+    // Build final location context: Photo EXIF / Device GPS takes priority over heuristic guess!
+    let finalLocation: LocationContext | undefined = undefined;
+    if (!localOnly) {
+      if (resolvedLocation !== undefined) {
+        finalLocation = {
+          locationName: resolvedLocation.locationName,
+          businessDistrict: resolvedLocation.businessDistrict,
+          fullAddress: resolvedLocation.fullAddress,
+          latitude: resolvedLocation.latitude,
+          longitude: resolvedLocation.longitude,
+          source: resolvedLocation.source,
+          photoTakenAt: resolvedLocation.photoTakenAt,
+          geofenceRadiusMeters: resolvedLocation.geofenceRadiusMeters,
+          geofenceEnabled: resolvedLocation.geofenceEnabled,
+          distanceMeters: resolvedLocation.distanceMeters,
+        };
+      } else if (draft.inferredLocationName !== undefined && draft.inferredLocationName.length > 0) {
+        finalLocation = {
+          locationName: draft.inferredLocationName,
+          businessDistrict: draft.inferredDistrict ?? '附近线索',
+          source: 'inferred',
+          geofenceRadiusMeters: 500,
+          geofenceEnabled: true,
+        };
+      }
+    }
+
+    // Auto-associate nearby / same-district memories!
+    const nearbyMatches: MemoryCard[] =
+      finalLocation !== undefined
+        ? this.findNearbyMemories(
+            finalLocation.latitude,
+            finalLocation.longitude,
+            finalLocation.businessDistrict,
+            id
+          )
+        : [];
+    const relatedIds: string[] = nearbyMatches.map((m: MemoryCard) => m.memoryId);
+
+    for (let i: number = 0; i < nearbyMatches.length; i++) {
+      const existing: MemoryCard = nearbyMatches[i];
+      if (existing.relatedMemoryIds === undefined) {
+        existing.relatedMemoryIds = [id];
+      } else if (!existing.relatedMemoryIds.includes(id)) {
+        existing.relatedMemoryIds.unshift(id);
+      }
+    }
+
     const finalTitle: string =
       title.trim().length > 0
         ? title.trim()
-        : (ocrText.trim().length > 0 ? ocrText.trim().slice(0, 18) : '随手拾起的记忆');
+        : (draft.suggestedTitle.length > 0 ? draft.suggestedTitle : '随手拾起的记忆');
+    const finalNote: string =
+      voiceNote.trim().length > 0 ? voiceNote.trim() : draft.suggestedNote;
+
+    // If AI auto-linked a recent memory (e.g. "刚才那家餐厅很好吃"), inherit its photo & link both ways!
+    let inheritedLocalImage: string = localImageUri;
+    let inheritedRemoteImage: string | undefined = draft.remoteCoverImageUrl;
+    let imgSrcLabel: string | undefined =
+      localImageUri.length > 0 ? '相册原图' : draft.imageSourceLabel;
+    let inheritedVisualKind: CardVisualKind =
+      draft.category === 'dining' ? 'photo_food' : (draft.category === 'pickup' ? 'pickup_code' : 'voucher');
+
+    if (draft.matchedRecentMemoryId !== undefined && draft.matchedRecentMemoryId.length > 0) {
+      const matchedRecent: MemoryCard | undefined = this.getMemoryById(draft.matchedRecentMemoryId);
+      if (matchedRecent !== undefined) {
+        if (!relatedIds.includes(matchedRecent.memoryId)) {
+          relatedIds.unshift(matchedRecent.memoryId);
+        }
+        if (matchedRecent.relatedMemoryIds === undefined) {
+          matchedRecent.relatedMemoryIds = [id];
+        } else if (!matchedRecent.relatedMemoryIds.includes(id)) {
+          matchedRecent.relatedMemoryIds.unshift(id);
+        }
+        if (inheritedLocalImage.length === 0) {
+          if (matchedRecent.localImageUri.length > 0) {
+            inheritedLocalImage = matchedRecent.localImageUri;
+            imgSrcLabel = '关联刚拍照片';
+          } else if (matchedRecent.remoteImageUrl !== undefined) {
+            inheritedRemoteImage = matchedRecent.remoteImageUrl;
+            imgSrcLabel = '关联刚拍照片';
+          } else {
+            inheritedVisualKind = matchedRecent.visualKind;
+            imgSrcLabel = '关联刚拍照片';
+          }
+        }
+      }
+    }
+
+    const hasVisualPhoto: boolean =
+      inheritedLocalImage.length > 0 || (inheritedRemoteImage !== undefined && inheritedRemoteImage.length > 0);
+
     const newCard: MemoryCard = {
       memoryId: id,
-      spaceId: localOnly ? 'space_personal' : parsed.inferredSpaceId,
-      spaceName: localOnly ? '我的拾忆' : parsed.inferredSpaceName,
+      spaceId: targetSpaceId,
+      spaceName: targetSpaceName,
       isSharedSpace: isShared,
-      threadCount: parsed.suggestedThreadTitle !== undefined ? 2 : 1,
+      threadCount: 1,
       privacy: localOnly ? 'local_only' : 'cloud',
-      lifecycle: parsed.inferredCategory === 'pickup' ? 'temp' : 'active',
-      category: parsed.inferredCategory,
-      visualKind: parsed.inferredCategory === 'dining' ? 'photo_food' : 'voucher',
-      heroHeight: 164,
+      lifecycle: draft.isTemporary ? 'temp' : 'active',
+      category: draft.category,
+      visualKind: inheritedVisualKind,
+      heroHeight: hasVisualPhoto ? 174 : 148,
       heroBgHex: localOnly ? '#F3F4F6' : '#2C241E',
       heroAccentHex: localOnly ? '#52525B' : '#E07A5F',
       heroHeadline: finalTitle,
-      heroSubline: localOnly ? '仅存本机 · 不上云' : parsed.inferredHint,
+      heroSubline: localOnly
+        ? '仅存本机 · 不上云'
+        : (finalLocation !== undefined ? finalLocation.locationName : draft.scenarioLabel),
       title: finalTitle,
-      userNote: voiceNote.trim().length > 0 ? voiceNote.trim() : '随手拾起，待补充说明',
-      localImageUri,
-      ocrText: ocrText.trim().length > 0 ? ocrText.trim() : `${finalTitle} ${parsed.inferredLocation}`,
-      location: localOnly
-        ? undefined
-        : {
-            locationName: parsed.inferredLocation,
-            businessDistrict: parsed.inferredDistrict,
-            latitude,
-            longitude,
-            geofenceRadiusMeters: 500,
-            geofenceEnabled: true,
-          },
-      primaryActionLabel: localOnly ? '查看原图' : '导航去这里',
-      secondaryActionLabel: '标记已用完',
+      motivationTag: draft.motivationTag,
+      userNote: finalNote,
+      localImageUri: inheritedLocalImage,
+      remoteImageUrl: inheritedRemoteImage,
+      imageSourceLabel: imgSrcLabel,
+      ocrText:
+        ocrText.trim().length > 0
+          ? ocrText.trim()
+          : `${finalTitle} ${finalLocation !== undefined ? finalLocation.locationName : ''}`,
+      urgencyBadge: localOnly ? undefined : draft.urgencyBadge,
+      location: finalLocation,
+      relatedMemoryIds: relatedIds.length > 0 ? relatedIds : undefined,
+      aiFields: {
+        pickupOrVoucherCode: draft.extractedCode,
+        phoneNumber: draft.extractedPhone,
+        amountPaid: draft.extractedAmount,
+        modelSource: draft.sourceBadge,
+      },
+      primaryActionLabel: localOnly ? '查看原图' : draft.primaryActionLabel,
+      secondaryActionLabel: localOnly ? '彻底删除' : draft.secondaryActionLabel,
       syncVersion: Date.now(),
       updatedAtLabel: '刚刚',
     };
