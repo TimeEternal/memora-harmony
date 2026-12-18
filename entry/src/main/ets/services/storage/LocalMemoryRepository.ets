@@ -549,13 +549,13 @@ export class LocalMemoryRepository {
     const finalNote: string =
       voiceNote.trim().length > 0 ? voiceNote.trim() : draft.suggestedNote;
 
-    // If AI auto-linked a recent memory (e.g. "刚才那家餐厅很好吃"), inherit its photo & link both ways!
+    // Never reuse the seeded sample_yakiniku / sample_desk photo for newly captured cards!
     let inheritedLocalImage: string = localImageUri;
     let inheritedRemoteImage: string | undefined = draft.remoteCoverImageUrl;
     let imgSrcLabel: string | undefined =
       localImageUri.length > 0 ? '相册原图' : draft.imageSourceLabel;
     let inheritedVisualKind: CardVisualKind =
-      draft.category === 'dining' ? 'photo_food' : (draft.category === 'pickup' ? 'pickup_code' : 'voucher');
+      draft.category === 'pickup' ? 'pickup_code' : 'voucher';
 
     if (draft.matchedRecentMemoryId !== undefined && draft.matchedRecentMemoryId.length > 0) {
       const matchedRecent: MemoryCard | undefined = this.getMemoryById(draft.matchedRecentMemoryId);
@@ -596,13 +596,13 @@ export class LocalMemoryRepository {
       lifecycle: draft.isTemporary ? 'temp' : 'active',
       category: draft.category,
       visualKind: inheritedVisualKind,
-      heroHeight: hasVisualPhoto ? 174 : 148,
-      heroBgHex: localOnly ? '#F3F4F6' : '#2C241E',
-      heroAccentHex: localOnly ? '#52525B' : '#E07A5F',
-      heroHeadline: finalTitle,
+      heroHeight: hasVisualPhoto ? 174 : 138,
+      heroBgHex: localOnly ? '#F3F4F6' : '#F2F4F8',
+      heroAccentHex: localOnly ? '#52525B' : '#141414',
+      heroHeadline: draft.motivationTag.length > 0 ? draft.motivationTag : finalTitle,
       heroSubline: localOnly
         ? '仅存本机 · 不上云'
-        : (finalLocation !== undefined ? finalLocation.locationName : draft.scenarioLabel),
+        : (finalLocation !== undefined ? finalLocation.locationName : 'AI 正在匹配配图…'),
       title: finalTitle,
       motivationTag: draft.motivationTag,
       userNote: finalNote,
@@ -629,6 +629,57 @@ export class LocalMemoryRepository {
     };
     this.memories.unshift(newCard);
     return newCard;
+  }
+
+  applyAsyncAiEnrichment(memoryId: string, draft: AiCaptureDraft): boolean {
+    const target: MemoryCard | undefined = this.getMemoryById(memoryId);
+    if (target === undefined) {
+      return false;
+    }
+    if (draft.suggestedTitle.length > 0) {
+      target.title = draft.suggestedTitle;
+    }
+    if (draft.motivationTag.length > 0) {
+      target.motivationTag = draft.motivationTag;
+      target.heroHeadline = draft.motivationTag;
+    }
+    if (draft.urgencyBadge !== undefined && draft.urgencyBadge.length > 0) {
+      target.urgencyBadge = draft.urgencyBadge;
+    }
+    if (draft.remoteCoverImageUrl !== undefined && draft.remoteCoverImageUrl.length > 0 && target.localImageUri.length === 0) {
+      target.remoteImageUrl = draft.remoteCoverImageUrl;
+      target.imageSourceLabel = draft.imageSourceLabel ?? 'AI 联网配图';
+      target.heroHeight = 176;
+    }
+    if (draft.inferredLocationName !== undefined && draft.inferredLocationName.length > 0) {
+      if (target.location !== undefined) {
+        target.location.locationName = draft.inferredLocationName;
+      }
+      target.heroSubline = draft.inferredLocationName;
+    }
+    if (draft.matchedRecentMemoryId !== undefined && draft.matchedRecentMemoryId.length > 0) {
+      const matched: MemoryCard | undefined = this.getMemoryById(draft.matchedRecentMemoryId);
+      if (matched !== undefined && matched.memoryId !== target.memoryId) {
+        if (target.relatedMemoryIds === undefined) {
+          target.relatedMemoryIds = [matched.memoryId];
+        } else if (!target.relatedMemoryIds.includes(matched.memoryId)) {
+          target.relatedMemoryIds.unshift(matched.memoryId);
+        }
+        if (target.localImageUri.length === 0 && target.remoteImageUrl === undefined) {
+          if (matched.localImageUri.length > 0) {
+            target.localImageUri = matched.localImageUri;
+            target.imageSourceLabel = '关联刚拍照片';
+            target.heroHeight = 176;
+          } else if (matched.remoteImageUrl !== undefined) {
+            target.remoteImageUrl = matched.remoteImageUrl;
+            target.imageSourceLabel = '关联刚拍照片';
+            target.heroHeight = 176;
+          }
+        }
+      }
+    }
+    target.syncVersion = Date.now();
+    return true;
   }
 
   toggleGeofence(memoryId: string): boolean {

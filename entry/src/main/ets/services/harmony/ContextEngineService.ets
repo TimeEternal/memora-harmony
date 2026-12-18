@@ -426,25 +426,39 @@ export class ContextEngineService {
       combined.includes('烧烤') ||
       combined.includes('餐厅') ||
       combined.includes('火锅') ||
+      combined.includes('海底捞') ||
       combined.includes('咖啡') ||
+      combined.includes('好吃') ||
+      combined.includes('想吃') ||
       combined.includes('吃')
     ) {
+      // Extract clean spoken title from user sentence instead of overwriting with raw location!
+      const spokenSnippet: string = voiceNote
+        .trim()
+        .replace(/[，。！？,!?\s]+/g, ' ')
+        .trim();
+      const diningTitle: string =
+        spokenSnippet.length > 0
+          ? spokenSnippet.slice(0, 16)
+          : (locName.length > 0 ? `${locName} 探店种草` : '想吃的餐厅记录');
       return {
         scenarioLabel: '探店聚餐 · 关联地点围栏',
         motivationTag: combined.includes('爸妈') ? '带爸妈去' : '想吃探店',
-        suggestedTitle: locName.length > 0 ? `${locName} 探店种草` : '值得去的餐厅记录',
+        suggestedTitle: diningTitle,
         suggestedNote:
-          locName.length > 0
-            ? `关联到 ${locName}，下次路过附近时主动提醒我来打卡`
-            : '自动归入《周末聚餐》，路过商圈时主动浮出提醒',
+          voiceNote.trim().length > 0
+            ? voiceNote.trim()
+            : (locName.length > 0
+                ? `关联到 ${locName}，下次路过附近时主动提醒我来打卡`
+                : '自动归入《周末聚餐》，路过商圈时主动浮出提醒'),
         category: 'dining',
         spaceId: 'space_dining',
         spaceName: '周末聚餐',
         isTemporary: false,
         primaryActionLabel: '导航去这里',
         secondaryActionLabel: '一键预约',
-        inferredLocationName: locName.length > 0 ? locName : '西湖商圈',
-        inferredDistrict: photoLocation?.businessDistrict ?? '西湖商圈',
+        inferredLocationName: locName.length > 0 ? locName : '待定位门店',
+        inferredDistrict: photoLocation?.businessDistrict ?? '附近商圈',
         sourceBadge: '端侧瞬时理解',
       };
     }

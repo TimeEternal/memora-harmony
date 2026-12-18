@@ -181,6 +181,18 @@ export class NativeKitsService {
     }
   }
 
+  private static sanitizeGeoField(raw?: string): string {
+    if (raw === undefined) {
+      return '';
+    }
+    const s: string = raw.trim();
+    // Filter out HarmonyOS China geocoder numeric area codes (e.g. "0571") or postal codes
+    if (s.length === 0 || s === 'null' || s === 'undefined' || /^\d+$/.test(s)) {
+      return '';
+    }
+    return s;
+  }
+
   /**
    * Reverse-geocode GPS coordinates into human-readable Chinese placeName & businessDistrict.
    */
@@ -204,15 +216,21 @@ export class NativeKitsService {
         await geoLocationManager.getAddressesFromLocation(req);
       if (results.length > 0) {
         const addr: geoLocationManager.GeoAddress = results[0];
-        const city: string = addr.locality ?? addr.administrativeArea ?? '';
-        const district: string = addr.subLocality ?? addr.subAdministrativeArea ?? city;
-        const road: string = addr.roadName ?? '';
-        const subRoad: string = addr.subRoadName ?? '';
-        const poi: string = addr.premises ?? '';
-        const desc: string =
+        const city: string =
+          NativeKitsService.sanitizeGeoField(addr.locality) ||
+          NativeKitsService.sanitizeGeoField(addr.administrativeArea);
+        const district: string =
+          NativeKitsService.sanitizeGeoField(addr.subLocality) ||
+          NativeKitsService.sanitizeGeoField(addr.subAdministrativeArea) ||
+          city;
+        const road: string = NativeKitsService.sanitizeGeoField(addr.roadName);
+        const subRoad: string = NativeKitsService.sanitizeGeoField(addr.subRoadName);
+        const poi: string = NativeKitsService.sanitizeGeoField(addr.premises);
+        const rawDesc: string =
           addr.descriptions !== undefined && addr.descriptions.length > 0
-            ? addr.descriptions[0]
-            : (addr.placeName ?? '');
+            ? NativeKitsService.sanitizeGeoField(addr.descriptions[0])
+            : NativeKitsService.sanitizeGeoField(addr.placeName);
+        const desc: string = rawDesc.replace(/^中国/, '');
 
         let shortPlace: string = '';
         if (poi.length > 0) {
@@ -220,9 +238,9 @@ export class NativeKitsService {
         } else if (road.length > 0) {
           shortPlace = `${district}${road}${subRoad}`;
         } else if (desc.length > 0) {
-          shortPlace = desc.length > 22 ? desc.slice(0, 22) : desc;
+          shortPlace = desc.length > 20 ? desc.slice(0, 20) : desc;
         } else if (district.length > 0) {
-          shortPlace = `${city}${district}`;
+          shortPlace = city.length > 0 && city !== district ? `${city}${district}` : district;
         } else {
           shortPlace = `拍摄地 (${fallbackCoord})`;
         }

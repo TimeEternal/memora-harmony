@@ -480,7 +480,8 @@ struct Index {
       return;
     }
 
-    // SAVE MODE: Understand motivation + auto-link recent memory OR fetch web cover photo via AWS AI!
+    // SAVE MODE: 0ms Optimistic Instant Save -> Card appears immediately on Home Feed,
+    // then background AWS AI (~2s) seamlessly enriches motivation title + real web cover photo in-place!
     const currentLoc: LocationContext | undefined =
       this.lastGps !== null
         ? {
@@ -496,57 +497,21 @@ struct Index {
           }
         : undefined;
 
-    let draft: AiCaptureDraft = ContextEngineService.inferCaptureDraft('', spokenText, currentLoc);
-
-    try {
-      const aiSvc: ByokAiService = new ByokAiService();
-      const auth: AuthService = AuthService.getInstance();
-      const recentList: MemoryCard[] = repo.getActiveMemories().slice(0, 6);
-      const recentHints: RecentMemoryHintPayload[] = recentList.map((m: MemoryCard) => {
-        const h: RecentMemoryHintPayload = {
-          memoryId: m.memoryId,
-          title: m.title,
-          category: m.category,
-          locationName: m.location?.locationName,
-        };
-        return h;
-      });
-      const motiveResp: MotivationEnrichResponse = await aiSvc.enrichMotivationViaServer(
-        AppConfig.SERVER_BASE_URL,
-        auth.isSignedIn() ? auth.getAccessToken() : '',
-        spokenText,
-        '',
-        false,
-        this.currentDistrict,
-        recentHints
-      );
-      draft = ContextEngineService.mergeMotivationEnrichIntoDraft(draft, motiveResp, recentList);
-    } catch (_err) {
-      // Keep fast local draft cleanly
-    }
-
-    const finalLoc: LocationContext | undefined =
-      draft.inferredLocationName !== undefined && draft.inferredLocationName.length > 0
-        ? {
-            locationName: draft.inferredLocationName,
-            businessDistrict: draft.inferredDistrict ?? this.currentDistrict,
-            latitude: currentLoc?.latitude,
-            longitude: currentLoc?.longitude,
-            source: currentLoc !== undefined ? 'device_gps' : 'inferred',
-            geofenceRadiusMeters: 500,
-            geofenceEnabled: true,
-          }
-        : currentLoc;
+    const initialDraft: AiCaptureDraft = ContextEngineService.inferCaptureDraft(
+      '',
+      spokenText,
+      currentLoc
+    );
 
     const savedCard: MemoryCard = repo.addCapturedMemory(
-      draft.suggestedTitle,
+      initialDraft.suggestedTitle,
       spokenText,
       false,
       '',
       '',
-      finalLoc,
-      draft.spaceId,
-      draft
+      currentLoc,
+      initialDraft.spaceId,
+      initialDraft
     );
 
     this.isGlobalOrbProcessing = false;
@@ -554,13 +519,58 @@ struct Index {
     this.activeBottomTab = 'home';
     this.refreshFeed();
 
-    const suffix: string =
-      savedCard.imageSourceLabel === 'AI 联网配图'
-        ? '并已自动联网配图'
-        : (savedCard.imageSourceLabel === '关联刚拍照片' ? '并已关联刚拍照片' : '');
     promptAction.showToast({
-      message: `已按动机「${draft.motivationTag}」记住《${savedCard.title}》${suffix}`,
+      message: `已记住《${savedCard.title}》，AI 正在后台配图与提炼动机…`,
     });
+
+    // Background live enrichment (non-blocking!)
+    const recentList: MemoryCard[] = repo
+      .getActiveMemories()
+      .filter((m: MemoryCard) => m.memoryId !== savedCard.memoryId)
+      .slice(0, 6);
+    const recentHints: RecentMemoryHintPayload[] = recentList.map((m: MemoryCard) => {
+      const h: RecentMemoryHintPayload = {
+        memoryId: m.memoryId,
+        title: m.title,
+        category: m.category,
+        locationName: m.location?.locationName,
+      };
+      return h;
+    });
+    const auth: AuthService = AuthService.getInstance();
+    const aiSvc: ByokAiService = new ByokAiService();
+
+    aiSvc
+      .enrichMotivationViaServer(
+        AppConfig.SERVER_BASE_URL,
+        auth.isSignedIn() ? auth.getAccessToken() : '',
+        spokenText,
+        '',
+        false,
+        this.currentDistrict,
+        recentHints
+      )
+      .then((motiveResp: MotivationEnrichResponse) => {
+        const enrichedDraft: AiCaptureDraft = ContextEngineService.mergeMotivationEnrichIntoDraft(
+          initialDraft,
+          motiveResp,
+          recentList
+        );
+        repo.applyAsyncAiEnrichment(savedCard.memoryId, enrichedDraft);
+        this.refreshFeed();
+        if (enrichedDraft.remoteCoverImageUrl !== undefined) {
+          promptAction.showToast({
+            message: `已为《${enrichedDraft.suggestedTitle}》配好实拍图`,
+          });
+        } else if (enrichedDraft.matchedRecentMemoryTitle !== undefined) {
+          promptAction.showToast({
+            message: `已自动关联记忆《${enrichedDraft.matchedRecentMemoryTitle}》`,
+          });
+        }
+      })
+      .catch(() => {
+        // Already saved cleanly on device; silent graceful fallback
+      });
   }
 
   private openCaptureModal(): void {
