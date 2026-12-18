@@ -1,6 +1,7 @@
-import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common, Permissions, Want } from '@kit.AbilityKit';
 import { authentication } from '@kit.AccountKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { speechRecognizer } from '@kit.CoreSpeechKit';
 import { textRecognition } from '@kit.CoreVisionKit';
@@ -9,7 +10,7 @@ import { geoLocationManager } from '@kit.LocationKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { http } from '@kit.NetworkKit';
 import { pushService } from '@kit.PushKit';
-import { util } from '@kit.ArkTS';
+import { call } from '@kit.TelephonyKit';
 
 export interface PickedPhotoResult {
   sandboxPath: string;
@@ -27,15 +28,16 @@ export interface GpsSnapshot {
  * Unified HarmonyOS NEXT Native Kit Bridge:
  * - PhotoViewPicker + FileIO persistent sandbox copy
  * - Core Vision Kit offline OCR
- * - Core Speech Kit on-device Mandarin ASR
- * - Account Kit Huawei ID sign-in (returns authorizationCode for backend exchange)
- * - Location Kit current GPS coordinates
- * - Push Kit device push token
- * - AWS S3 presigned PUT direct binary upload
+ * - Core Speech Kit real-time microphone ASR (recognitionMode: 0, Siri-style press-and-hold)
+ * - Account Kit Huawei ID sign-in
+ * - Location Kit GPS + Petal Maps / AMap native navigation
+ * - TelephonyKit dialer + Pasteboard clipboard
+ * - Push Kit device token + AWS S3 presigned PUT upload
  */
 export class NativeKitsService {
   private static asrEngine: speechRecognizer.SpeechRecognitionEngine | undefined = undefined;
-  private static activeAsrSessionId: string = 'memora_asr_session';
+  private static activeAsrSessionId: string = '';
+  private static isAsrActive: boolean = false;
 
   static async requestPermissions(
     context: common.UIAbilityContext,
@@ -56,8 +58,7 @@ export class NativeKitsService {
   }
 
   /**
-   * 1. Pick screenshot via system PhotoViewPicker (zero broad gallery permission required),
-   *    copy permanently into app sandbox, and run offline Core Vision Kit OCR.
+   * 1. Pick screenshot via system PhotoViewPicker, copy to app sandbox, run offline OCR.
    */
   static async pickScreenshotAndRunOcr(
     context: common.UIAbilityContext
@@ -135,57 +136,79 @@ export class NativeKitsService {
   }
 
   /**
-   * 3. On-Device Voice Recognition via @kit.CoreSpeechKit (Mandarin short sentence).
+   * 3. Siri-style Press-and-Hold Real Microphone ASR via @kit.CoreSpeechKit (recognitionMode: 0).
    */
-  static async startVoiceDictation(
+  static async startPressHoldVoice(
     context: common.UIAbilityContext,
     onPartialText: (text: string) => void,
-    onDone: () => void,
+    onFinalText: (text: string) => void,
     onError: (msg: string) => void
-  ): Promise<void> {
+  ): Promise<boolean> {
     const granted: boolean = await NativeKitsService.requestPermissions(context, [
       'ohos.permission.MICROPHONE',
     ]);
     if (!granted) {
-      onError('未授予麦克风权限，可直接手动输入备注');
-      return;
+      onError('请在弹窗中允许麦克风权限后再按住说话');
+      return false;
     }
 
+    // Release any previous busy engine cleanly
+    NativeKitsService.shutdownVoiceEngine();
+
     try {
-      const extraParams: Record<string, Object> = {
+      const initExtra: Record<string, Object> = {
         'locate': 'CN',
         'recognizerMode': 'short',
       };
       const initParams: speechRecognizer.CreateEngineParams = {
         language: 'zh-CN',
         online: 1,
-        extraParams,
+        extraParams: initExtra,
       };
       const engine: speechRecognizer.SpeechRecognitionEngine =
         await speechRecognizer.createEngine(initParams);
       NativeKitsService.asrEngine = engine;
       NativeKitsService.activeAsrSessionId = `memora_${Date.now()}`;
+      NativeKitsService.isAsrActive = true;
+
+      let latestResult: string = '';
 
       const listener: speechRecognizer.RecognitionListener = {
         onStart(_sessionId: string, _eventMessage: string): void {},
         onEvent(_sessionId: string, _eventCode: number, _eventMessage: string): void {},
         onResult(_sessionId: string, result: speechRecognizer.SpeechRecognitionResult): void {
-          if (result.result && result.result.trim().length > 0) {
-            onPartialText(result.result.trim());
+          const txt: string = result.result ? result.result.trim() : '';
+          if (txt.length > 0) {
+            latestResult = txt;
+            onPartialText(txt);
           }
           if (result.isLast) {
-            onDone();
+            NativeKitsService.isAsrActive = false;
+            onFinalText(latestResult);
           }
         },
         onComplete(_sessionId: string, _eventMessage: string): void {
-          onDone();
+          NativeKitsService.isAsrActive = false;
+          onFinalText(latestResult);
         },
         onError(_sessionId: string, errorCode: number, errorMessage: string): void {
-          onError(`语音识别异常 (${errorCode}): ${errorMessage}`);
+          NativeKitsService.isAsrActive = false;
+          if (latestResult.length > 0) {
+            onFinalText(latestResult);
+          } else {
+            onError(`语音识别失败 (${errorCode}): ${errorMessage}`);
+          }
         },
       };
       engine.setListener(listener);
 
+      // CRITICAL: recognitionMode: 0 instructs CoreSpeechKit to capture microphone audio directly
+      const startExtra: Record<string, Object> = {
+        'recognitionMode': 0,
+        'vadBegin': 5000,
+        'vadEnd': 2500,
+        'maxAudioDuration': 30000,
+      };
       const startParams: speechRecognizer.StartParams = {
         sessionId: NativeKitsService.activeAsrSessionId,
         audioInfo: {
@@ -194,26 +217,132 @@ export class NativeKitsService {
           soundChannel: 1,
           sampleBit: 16,
         },
+        extraParams: startExtra,
       };
       engine.startListening(startParams);
+      return true;
     } catch (error) {
+      NativeKitsService.isAsrActive = false;
       const err: BusinessError = error as BusinessError;
-      onError(`端侧语音初始化失败 (${err.code})`);
+      onError(`端侧语音引擎不可用 (${err.code})`);
+      return false;
     }
   }
 
-  static stopVoiceDictation(): void {
+  static finishPressHoldVoice(): void {
     try {
-      if (NativeKitsService.asrEngine !== undefined) {
+      if (NativeKitsService.asrEngine !== undefined && NativeKitsService.activeAsrSessionId.length > 0) {
         NativeKitsService.asrEngine.finish(NativeKitsService.activeAsrSessionId);
       }
     } catch (_err) {
-      // Ignore cleanup errors
+      // Ignore finish errors
+    } finally {
+      NativeKitsService.isAsrActive = false;
+    }
+  }
+
+  static shutdownVoiceEngine(): void {
+    try {
+      if (NativeKitsService.asrEngine !== undefined) {
+        if (NativeKitsService.isAsrActive && NativeKitsService.activeAsrSessionId.length > 0) {
+          NativeKitsService.asrEngine.cancel(NativeKitsService.activeAsrSessionId);
+        }
+        NativeKitsService.asrEngine.shutdown();
+      }
+    } catch (_err) {
+      // Ignore shutdown errors
+    } finally {
+      NativeKitsService.asrEngine = undefined;
+      NativeKitsService.isAsrActive = false;
     }
   }
 
   /**
-   * 4. Real Huawei Account Kit login returning authorizationCode for backend unionId exchange.
+   * 4. Real Map Navigation (Huawei Petal Maps -> geo URI -> AMap / Browser fallback).
+   */
+  static async openMapNavigation(
+    context: common.UIAbilityContext,
+    destinationName: string,
+    latitude?: number,
+    longitude?: number
+  ): Promise<boolean> {
+    const encodedName: string = encodeURIComponent(destinationName);
+    const candidates: Want[] = [];
+
+    // 1) Huawei Petal Maps navigation deep link
+    if (latitude !== undefined && longitude !== undefined) {
+      candidates.push({
+        action: 'ohos.want.action.viewData',
+        uri: `maps://navigation?daddr=${latitude},${longitude}&dname=${encodedName}`,
+      });
+      candidates.push({
+        action: 'ohos.want.action.viewData',
+        uri: `geo:${latitude},${longitude}?q=${encodedName}`,
+      });
+    } else {
+      candidates.push({
+        action: 'ohos.want.action.viewData',
+        uri: `maps://textSearch?q=${encodedName}`,
+      });
+      candidates.push({
+        action: 'ohos.want.action.viewData',
+        uri: `geo:0,0?q=${encodedName}`,
+      });
+    }
+
+    // 2) Universal AMap web fallback (always opens smoothly if no native map app matches)
+    candidates.push({
+      action: 'ohos.want.action.viewData',
+      entities: ['entity.system.browsable'],
+      uri: `https://uri.amap.com/search?keyword=${encodedName}`,
+    });
+
+    for (let i: number = 0; i < candidates.length; i++) {
+      try {
+        await context.startAbility(candidates[i]);
+        return true;
+      } catch (_err) {
+        // Try next map scheme
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 5. Real System Phone Dialer via @kit.TelephonyKit.
+   */
+  static async makePhoneCall(phoneNumber: string): Promise<boolean> {
+    const cleaned: string = phoneNumber.replace(/[^\d+\-]/g, '');
+    if (cleaned.length === 0) {
+      return false;
+    }
+    try {
+      await call.makeCall(cleaned);
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  /**
+   * 6. Real System Clipboard Copy via @kit.BasicServicesKit pasteboard.
+   */
+  static async copyToClipboard(text: string): Promise<boolean> {
+    try {
+      const pasteData: pasteboard.PasteData = pasteboard.createData(
+        pasteboard.MIMETYPE_TEXT_PLAIN,
+        text
+      );
+      const sysBoard: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
+      await sysBoard.setData(pasteData);
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  /**
+   * 7. Real Huawei Account Kit login returning authorizationCode for backend unionId exchange.
    */
   static async requestHuaweiAuthCode(context: common.UIAbilityContext): Promise<string> {
     const provider: authentication.HuaweiIDProvider = new authentication.HuaweiIDProvider();
@@ -234,7 +363,7 @@ export class NativeKitsService {
   }
 
   /**
-   * 5. Real Location Kit current coordinates for geofence contextual recall.
+   * 8. Real Location Kit current coordinates.
    */
   static async getCurrentGps(context: common.UIAbilityContext): Promise<GpsSnapshot | null> {
     const granted: boolean = await NativeKitsService.requestPermissions(context, [
@@ -269,7 +398,7 @@ export class NativeKitsService {
   }
 
   /**
-   * 6. Real HarmonyOS Push Kit device token retrieval.
+   * 9. Real HarmonyOS Push Kit device token retrieval.
    */
   static async getHarmonyPushToken(): Promise<string> {
     try {
@@ -281,7 +410,7 @@ export class NativeKitsService {
   }
 
   /**
-   * 7. Direct binary upload from HarmonyOS sandbox file to private AWS S3 via short-lived presigned PUT URL.
+   * 10. Direct binary upload from HarmonyOS sandbox file to private AWS S3 via presigned PUT URL.
    */
   static async uploadFileToPresignedS3(
     localFilePath: string,
@@ -297,14 +426,15 @@ export class NativeKitsService {
       fileIo.closeSync(file);
     }
 
+    const headers: Record<string, string> = {
+      'Content-Type': mimeType,
+      'x-amz-server-side-encryption': 'AES256',
+    };
     const req = http.createHttp();
     try {
       const resp = await req.request(presignedPutUrl, {
         method: http.RequestMethod.PUT,
-        header: {
-          'Content-Type': mimeType,
-          'x-amz-server-side-encryption': 'AES256',
-        },
+        header: headers,
         extraData: buffer,
       });
       if (resp.responseCode < 200 || resp.responseCode >= 300) {
