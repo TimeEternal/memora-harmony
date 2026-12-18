@@ -320,11 +320,19 @@ export class LocalMemoryRepository {
   addCapturedMemory(
     title: string,
     voiceNote: string,
-    localOnly: boolean
+    localOnly: boolean,
+    localImageUri: string = '',
+    ocrText: string = '',
+    latitude?: number,
+    longitude?: number
   ): MemoryCard {
     const parsed: VoiceParsePreview = ContextEngineService.inferFromVoiceSentence(voiceNote);
     const id: string = `mem_${Date.now()}`;
     const isShared: boolean = !localOnly && parsed.inferredSpaceId !== 'space_personal';
+    const finalTitle: string =
+      title.trim().length > 0
+        ? title.trim()
+        : (ocrText.trim().length > 0 ? ocrText.trim().slice(0, 18) : '随手拾起的记忆');
     const newCard: MemoryCard = {
       memoryId: id,
       spaceId: localOnly ? 'space_personal' : parsed.inferredSpaceId,
@@ -335,20 +343,22 @@ export class LocalMemoryRepository {
       lifecycle: parsed.inferredCategory === 'pickup' ? 'temp' : 'active',
       category: parsed.inferredCategory,
       visualKind: parsed.inferredCategory === 'dining' ? 'photo_food' : 'voucher',
-      heroHeight: 152,
+      heroHeight: 164,
       heroBgHex: localOnly ? '#F3F4F6' : '#2C241E',
       heroAccentHex: localOnly ? '#52525B' : '#E07A5F',
-      heroHeadline: title,
+      heroHeadline: finalTitle,
       heroSubline: localOnly ? '仅存本机 · 不上云' : parsed.inferredHint,
-      title: title,
+      title: finalTitle,
       userNote: voiceNote.trim().length > 0 ? voiceNote.trim() : '随手拾起，待补充说明',
-      localImageUri: '',
-      ocrText: `${title} ${parsed.inferredLocation}`,
+      localImageUri,
+      ocrText: ocrText.trim().length > 0 ? ocrText.trim() : `${finalTitle} ${parsed.inferredLocation}`,
       location: localOnly
         ? undefined
         : {
             locationName: parsed.inferredLocation,
             businessDistrict: parsed.inferredDistrict,
+            latitude,
+            longitude,
             geofenceRadiusMeters: 500,
             geofenceEnabled: true,
           },

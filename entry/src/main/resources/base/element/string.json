@@ -11,6 +11,14 @@
     {
       "name": "EntryAbility_label",
       "value": "拾忆"
+    },
+    {
+      "name": "perm_location_reason",
+      "value": "用于在你到达已收藏店铺或商圈附近时主动提醒并推荐相关记忆"
+    },
+    {
+      "name": "perm_mic_reason",
+      "value": "用于在选图后通过语音输入一句话快速记录保存原因"
     }
   ]
 }

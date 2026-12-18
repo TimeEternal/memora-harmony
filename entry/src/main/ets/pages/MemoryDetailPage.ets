@@ -80,29 +80,36 @@ struct MemoryDetailPage {
         // Scrollable top visual hero + white detail sheet
         Scroll() {
           Column() {
-            // Full-bleed edge-to-edge Hero Zone (Matches Right Screen of Showcase)
+            // Full-bleed edge-to-edge Hero Zone (Real picked photo OR crisp card hero)
             Stack({ alignContent: Alignment.TopStart }) {
-              Column({ space: 8 }) {
-                Text(this.activeThreadTab === 'previous' ? '旧通知 · 已作废' : this.card.heroHeadline)
-                  .fontSize(26)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.card.visualKind === 'photo_food' ? MemoraTheme.INK_ON_DARK : MemoraTheme.INK_PRIMARY)
-                  .textAlign(TextAlign.Center)
-                Text(
-                  this.activeThreadTab === 'previous'
-                    ? (this.card.previousNoticeSummary ?? '历史版本留证')
-                    : this.card.heroSubline
-                )
-                  .fontSize(13)
-                  .fontColor(this.card.visualKind === 'photo_food' ? '#E5E7EB' : MemoraTheme.INK_SECONDARY)
-                  .textAlign(TextAlign.Center)
-                  .padding({ left: 24, right: 24 })
+              if (this.card.localImageUri.length > 0 && this.activeThreadTab === 'latest') {
+                Image(this.card.localImageUri)
+                  .width('100%')
+                  .height(320)
+                  .objectFit(ImageFit.Cover)
+              } else {
+                Column({ space: 8 }) {
+                  Text(this.activeThreadTab === 'previous' ? '旧通知 · 已作废' : this.card.heroHeadline)
+                    .fontSize(26)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.card.visualKind === 'photo_food' ? MemoraTheme.INK_ON_DARK : MemoraTheme.INK_PRIMARY)
+                    .textAlign(TextAlign.Center)
+                  Text(
+                    this.activeThreadTab === 'previous'
+                      ? (this.card.previousNoticeSummary ?? '历史版本留证')
+                      : this.card.heroSubline
+                  )
+                    .fontSize(13)
+                    .fontColor(this.card.visualKind === 'photo_food' ? '#E5E7EB' : MemoraTheme.INK_SECONDARY)
+                    .textAlign(TextAlign.Center)
+                    .padding({ left: 24, right: 24 })
+                }
+                .width('100%')
+                .height(310)
+                .backgroundColor(this.card.heroBgHex)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(HorizontalAlign.Center)
               }
-              .width('100%')
-              .height(310)
-              .backgroundColor(this.card.heroBgHex)
-              .justifyContent(FlexAlign.Center)
-              .alignItems(HorizontalAlign.Center)
 
               // Top overlay: Back button + optional frosted HarmonyOS Push banner
               Column({ space: 10 }) {

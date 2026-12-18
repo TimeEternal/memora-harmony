@@ -1,17 +1,36 @@
 import { http } from '@kit.NetworkKit';
-import { MemoryCard, MemoryLink, MemoryRelationType, SpaceItem, SpaceType } from '../../model/MemoraModels';
+import { AppConfig } from '../../config/AppConfig';
+import {
+  ContextRecommendation,
+  MemoryCard,
+  MemoryLink,
+  MemoryRelationType,
+  SpaceItem,
+  SpaceType,
+} from '../../model/MemoraModels';
+import { NativeKitsService } from '../harmony/NativeKitsService';
+
+interface PresignUploadResponse {
+  objectKey: string;
+  uploadUrl: string;
+}
 
 /**
- * Local-First sync client communicating with memora-server for:
- * - Personal & shared spaces (people-level org relationships)
- * - Memory threads & links (content-level org relationships)
- * - Private S3 presigned uploads & incremental cursor sync
+ * Local-First sync client communicating with live AWS memora-server (Aurora DSQL + Private S3).
  */
 export class SyncService {
+  private static instance: SyncService | null = null;
   private readonly serverBaseUrl: string;
 
-  constructor(serverBaseUrl: string) {
+  private constructor(serverBaseUrl: string) {
     this.serverBaseUrl = serverBaseUrl.replace(/\/$/, '');
+  }
+
+  static getInstance(): SyncService {
+    if (SyncService.instance === null) {
+      SyncService.instance = new SyncService(AppConfig.SERVER_BASE_URL);
+    }
+    return SyncService.instance;
   }
 
   async listSpaces(accessToken: string): Promise<SpaceItem[]> {
@@ -100,14 +119,89 @@ export class SyncService {
     }
   }
 
-  async upsertCloudMemory(accessToken: string, card: MemoryCard): Promise<void> {
-    if (card.privacy === 'local_only') {
-      // Hard privacy boundary: local-only memories never leave the device
+  async registerPushToken(
+    accessToken: string,
+    deviceId: string,
+    pushToken: string
+  ): Promise<void> {
+    if (pushToken.length === 0) {
       return;
     }
     const req = http.createHttp();
     try {
-      const resp = await req.request(`${this.serverBaseUrl}/v1/memories`, {
+      await req.request(`${this.serverBaseUrl}/v1/devices/push-token`, {
+        method: http.RequestMethod.POST,
+        header: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${accessToken}`,
+        },
+        extraData: JSON.stringify({
+          deviceId,
+          pushToken,
+          proactivePushEnabled: true,
+          dailyPushCap: AppConfig.DEFAULT_PROACTIVE_PUSH_CAP,
+        }),
+      });
+    } finally {
+      req.destroy();
+    }
+  }
+
+  async fetchCloudContextRecommendations(
+    accessToken: string,
+    latitude?: number,
+    longitude?: number,
+    businessDistrict?: string
+  ): Promise<ContextRecommendation[]> {
+    const req = http.createHttp();
+    try {
+      const resp = await req.request(`${this.serverBaseUrl}/v1/recommendations/context`, {
+        method: http.RequestMethod.POST,
+        header: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${accessToken}`,
+        },
+        extraData: JSON.stringify({ latitude, longitude, businessDistrict, limit: 3 }),
+      });
+      if (resp.responseCode !== 200) {
+        return [];
+      }
+      const data = JSON.parse(String(resp.result)) as Record<string, Object>;
+      const rawList = (data['recommendations'] as Array<Record<string, Object>>) ?? [];
+      const out: ContextRecommendation[] = [];
+      for (let i: number = 0; i < rawList.length; i++) {
+        const item = rawList[i];
+        out.push({
+          id: `cloud_${String(item['memoryId'] ?? i)}`,
+          triggerType: item['triggerType'] === 'geofence' ? 'geofence' : 'deadline',
+          bannerLabel: `${String(item['pushTitle'] ?? '为你想起')} · ${String(item['title'] ?? '')}`,
+          pushTitle: String(item['pushTitle'] ?? '拾忆提醒'),
+          pushBody: String(item['pushBody'] ?? ''),
+          targetMemoryId: String(item['memoryId'] ?? ''),
+          matchedCount: rawList.length,
+        });
+      }
+      return out;
+    } finally {
+      req.destroy();
+    }
+  }
+
+  async syncMemoryAndImageToAws(
+    accessToken: string,
+    cloudSpaceId: string,
+    card: MemoryCard,
+    localSandboxPath: string,
+    byteSize: number
+  ): Promise<void> {
+    if (card.privacy === 'local_only') {
+      return;
+    }
+
+    // 1. Upsert memory metadata + location context to Aurora DSQL
+    const reqMem = http.createHttp();
+    try {
+      const resp = await reqMem.request(`${this.serverBaseUrl}/v1/memories`, {
         method: http.RequestMethod.POST,
         header: {
           'Content-Type': 'application/json',
@@ -115,12 +209,13 @@ export class SyncService {
         },
         extraData: JSON.stringify({
           memoryId: card.memoryId,
-          spaceId: card.spaceId,
+          spaceId: cloudSpaceId,
           threadId: card.threadId,
           lifecycle: card.lifecycle,
           title: card.title,
           userNote: card.userNote,
           attachedUrl: card.attachedUrl,
+          location: card.location,
           aiFields: card.aiFields,
           userFields: card.userFields,
         }),
@@ -129,7 +224,63 @@ export class SyncService {
         throw new Error(`UPSERT_MEMORY_FAILED_${resp.responseCode}`);
       }
     } finally {
-      req.destroy();
+      reqMem.destroy();
+    }
+
+    // 2. If a real local image file exists, request short-lived S3 presigned PUT URL & upload directly
+    if (localSandboxPath.length > 0 && byteSize > 0) {
+      const reqSign = http.createHttp();
+      let presign: PresignUploadResponse | null = null;
+      try {
+        const resp = await reqSign.request(`${this.serverBaseUrl}/v1/assets/presign-upload`, {
+          method: http.RequestMethod.POST,
+          header: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${accessToken}`,
+          },
+          extraData: JSON.stringify({
+            spaceId: cloudSpaceId,
+            mimeType: 'image/jpeg',
+            byteSize,
+            sha256: `mem_${card.memoryId}`,
+            kind: 'original',
+          }),
+        });
+        if (resp.responseCode === 200) {
+          presign = JSON.parse(String(resp.result)) as PresignUploadResponse;
+        }
+      } finally {
+        reqSign.destroy();
+      }
+
+      if (presign !== null) {
+        await NativeKitsService.uploadFileToPresignedS3(
+          localSandboxPath,
+          presign.uploadUrl,
+          'image/jpeg'
+        );
+        const reqAsset = http.createHttp();
+        try {
+          await reqAsset.request(`${this.serverBaseUrl}/v1/assets`, {
+            method: http.RequestMethod.POST,
+            header: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${accessToken}`,
+            },
+            extraData: JSON.stringify({
+              memoryId: card.memoryId,
+              spaceId: cloudSpaceId,
+              sha256: `mem_${card.memoryId}`,
+              s3OriginalKey: presign.objectKey,
+              mimeType: 'image/jpeg',
+              byteSize,
+              ocrText: card.ocrText,
+            }),
+          });
+        } finally {
+          reqAsset.destroy();
+        }
+      }
     }
   }
 }
