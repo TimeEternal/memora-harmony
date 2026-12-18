@@ -1,6 +1,21 @@
 import { http } from '@kit.NetworkKit';
 import { ByokConfig, ExtractedFields } from '../../model/MemoraModels';
 
+interface ByokChatMessage {
+  role: string;
+  content: string;
+}
+
+interface ByokChatBody {
+  model: string;
+  messages: ByokChatMessage[];
+}
+
+interface FreeExtractBody {
+  ocrText: string;
+  userNote: string;
+}
+
 const SENSITIVE_PATTERNS: RegExp[] = [
   /公民身份号码|居民身份证/,
   /\b\d{17}[\dXx]\b/,
@@ -22,7 +37,7 @@ const BYOK_SYSTEM_PROMPT =
  */
 export class ByokAiService {
   static isLikelySensitive(ocrText: string): boolean {
-    for (let i = 0; i < SENSITIVE_PATTERNS.length; i++) {
+    for (let i: number = 0; i < SENSITIVE_PATTERNS.length; i++) {
       if (SENSITIVE_PATTERNS[i].test(ocrText)) {
         return true;
       }
@@ -46,26 +61,28 @@ export class ByokAiService {
       throw new Error('SENSITIVE_CONTENT_BLOCKED_FROM_CLOUD');
     }
 
-    const endpoint = `${config.baseUrl.replace(/\/$/, '')}/chat/completions`;
+    const endpoint: string = `${config.baseUrl.replace(/\/$/, '')}/chat/completions`;
+    const systemMsg: ByokChatMessage = { role: 'system', content: BYOK_SYSTEM_PROMPT };
+    const userMsg: ByokChatMessage = {
+      role: 'user',
+      content: `用户备注: ${userNote || '(无)'}\n\nOCR 原文:\n"""\n${ocrText}\n"""`,
+    };
+    const body: ByokChatBody = {
+      model: config.model,
+      messages: [systemMsg, userMsg],
+    };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`,
+      'X-Title': 'Memora HarmonyOS',
+    };
+
     const req = http.createHttp();
     try {
       const resp = await req.request(endpoint, {
         method: http.RequestMethod.POST,
-        header: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`,
-          'X-Title': 'Memora HarmonyOS',
-        },
-        extraData: JSON.stringify({
-          model: config.model,
-          messages: [
-            { role: 'system', content: BYOK_SYSTEM_PROMPT },
-            {
-              role: 'user',
-              content: `用户备注: ${userNote || '(无)'}\n\nOCR 原文:\n"""\n${ocrText}\n"""`,
-            },
-          ],
-        }),
+        header: headers,
+        extraData: JSON.stringify(body),
       });
 
       if (resp.responseCode !== 200) {
@@ -75,9 +92,9 @@ export class ByokAiService {
       const payload = JSON.parse(String(resp.result)) as Record<string, Object>;
       const choices = payload['choices'] as Array<Record<string, Object>>;
       const msg = choices[0]['message'] as Record<string, string>;
-      const rawContent = msg['content'] ?? '{}';
-      const start = rawContent.indexOf('{');
-      const end = rawContent.lastIndexOf('}');
+      const rawContent: string = msg['content'] ?? '{}';
+      const start: number = rawContent.indexOf('{');
+      const end: number = rawContent.lastIndexOf('}');
       if (start < 0 || end <= start) {
         throw new Error('BYOK_INVALID_JSON');
       }
@@ -103,15 +120,18 @@ export class ByokAiService {
       throw new Error('SENSITIVE_CONTENT_BLOCKED_FROM_CLOUD');
     }
 
+    const body: FreeExtractBody = { ocrText, userNote };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${accessToken}`,
+    };
+
     const req = http.createHttp();
     try {
       const resp = await req.request(`${serverBaseUrl.replace(/\/$/, '')}/v1/ai/free-extract`, {
         method: http.RequestMethod.POST,
-        header: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${accessToken}`,
-        },
-        extraData: JSON.stringify({ ocrText, userNote }),
+        header: headers,
+        extraData: JSON.stringify(body),
       });
       if (resp.responseCode !== 200) {
         throw new Error(`FREE_CHANNEL_FAILED_${resp.responseCode}`);
