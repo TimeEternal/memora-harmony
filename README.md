@@ -14,6 +14,20 @@
 
 ---
 
+## 界面预览
+
+### 1. 此刻主动雷达 · `✦` 全局语音光球 · 空间专辑中心
+<p align="center">
+  <img src="./docs/screenshots/memora-radar-orb-spaces.jpg" width="100%" alt="拾忆 Memora 此刻主动雷达、全局语音光球与空间专辑中心预览" />
+</p>
+
+### 2. 拾忆双列瀑布流 · 语音极速补一句 · 地理情境详情页
+<p align="center">
+  <img src="./docs/screenshots/memora-feed-voice-detail.jpg" width="100%" alt="拾忆 Memora 瀑布流、语音输入与详情页预览" />
+</p>
+
+---
+
 ## 为什么做「拾忆」？（设计动机）
 
 你有没有发现，现在很多人的手机已经变成了一个巨大的信息垃圾场？
