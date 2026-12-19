@@ -4,7 +4,7 @@
 
 # 拾忆 Memora（原生鸿蒙客户端）
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Build & Release Memora HarmonyOS](https://github.com/TimeEternal/memora-harmony/actions/workflows/build.yml/badge.svg)](https://github.com/TimeEternal/memora-harmony/actions/workflows/build.yml)
 [![HarmonyOS NEXT](https://img.shields.io/badge/HarmonyOS%20NEXT-ArkTS%20%2F%20ArkUI-0A59F7?logo=harmonyos&logoColor=white)](https://developer.huawei.com/consumer/cn/harmonyos/)
 [![Companion Server](https://img.shields.io/badge/Server-memora--server-FF9900?logo=amazonwebservices&logoColor=white)](https://github.com/TimeEternal/memora-server)
