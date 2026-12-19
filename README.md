@@ -83,25 +83,72 @@
 
 ---
 
-## 核心特性
+## 使用教程
 
-### 1. 四域清晰信息架构
-- **此刻（顶栏 Tab 0 · 主动情境雷达）**：深色情境头卡（时段问候 + 当前区域 + 待办/附近统计）→ **⚡ 立刻处理**（取件码/停车位/临期提醒，一键复制或导航）→ **📍 你在附近**（按真实距离升序排列）。
-- **拾忆（顶栏 Tab 1 · 全量记忆流 + 自然语言问搜）**：小红书 × 得物风格双列瀑布流，支持自然语言语义提问与记忆直达。
-- **共享（顶栏 Tab 2 · 协作圈子动态流）**：面向家人/好友/旅行搭子的共享记忆空间，横向圈子切换、一键复制邀请码与成员归属动态。
-- **空间（底栏 Tab 2 · 专辑与账号安全中心）**：视觉空间专辑、华为账号 / 验证码登录、BYOK 模型密钥管理与隐私统计。
+> 首次上手建议按 **「安装应用 → 配置 AI 模型（可选 BYOK）→ 长按 `✦` 说话存/问记忆」** 的顺序体验，全程 1 分钟即可跑通。
 
-### 2. 旗舰级交互与多模态意图理解
-- **帧同步跟手页签**：原生 `Tabs` 结合 `onGestureSwipe` + `onAnimationStart`，顶部弹性滑块与标题 GPU `.scale()` / `.opacity()` 1:1 跟手同步，零延迟、零布局重排。
-- **底部 `✦` 全局语音光球（双模式）**：
-  - **轻点**：打开图文/语音捕获面板，融合 **多模态看图 + EXIF GPS 景点地标解析 + EXIF 拍摄时间/节假日 + 端侧 OCR + 语音口述** 理解用户动机；
-  - **长按说话，松手即止**：AI 自动分流**「存记忆」**与**「问记忆」**——存记忆支持无图自动配实景图，问记忆直达高分记忆并附带相关记忆浮窗，同时提供一键撤销/改搜兜底。
-- **线性马达触觉反馈 & 多图导航选择器**：接入 `@kit.SensorServiceKit` 分层微震动，以及 `bundleManager.canOpenLink` 多地图选择器（花瓣 / 高德 / 百度 / 腾讯 / 系统默认地图）。
+### 第一步：下载与安装
 
-### 3. 安全与隐私设计
-- **仓库零明文敏感信息**：后端服务器地址、区域、签名证书与 API Key 均**不提交至 Git**。
-- **硬件级密钥存储**：登录 Token 与自带大模型 API Key（BYOK）统一加密存入鸿蒙 `AssetStoreKit`。
-- **端侧优先与私密隔离**：支持标记「仅存本机」私密记忆，自动拦截禁止外发云端或 AI 模型。
+- **方式 A（直接安装 Release 包）**：前往本仓库 **[Releases](https://github.com/TimeEternal/memora-harmony/releases)** 下载最新安装包（`Memora-harmonyos-release.zip`），解压后通过 `hdc install -r Memora-harmonyos-release.hap` 安装到 HarmonyOS NEXT 设备（或上传 `.app` 至华为 AGC 邀请测试）。
+- **方式 B（自行编译，连接自己的后端）**：参见下方「本地开发与构建」章节，配置 `.env.local` 后用 DevEco Studio 或 `hvigorw` 编译安装。
+
+### 第二步：配置 AI 模型（3 种模式任选）
+
+拾忆支持 **端侧离线 + 自带 API Key（BYOK）+ 免费多模态容灾** 三种工作模式：
+
+1. **模式 A · 开箱即用（零配置）**：
+   - 默认内置鸿蒙 `Core Vision Kit` 端侧离线 OCR；
+   - 若连接到你部署的 [`memora-server`](https://github.com/TimeEternal/memora-server)，无需额外配置即可使用后端的免费多模态容灾链路。
+2. **模式 B · 自带大模型 API Key（BYOK，推荐长期主力）**：
+   - 打开 App，点击底部导航 **「空间」→「自带模型 BYOK」**；
+   - 填写 **API Base URL**、**模型名称** 和 **API Key**，点击保存；
+   - 密钥会加密存入鸿蒙 **`AssetStoreKit` 硬件级安全存储**，请求由手机端侧**直连你填写的模型服务商**（仅允许 HTTPS），不经拾忆服务器中转。
+
+   **常用免费 / 高性价比多模态（支持看图）配置参考：**
+
+   | 平台 | 免费额度说明 | API Base URL | 推荐模型名称 | 获取 API Key |
+   | :--- | :--- | :--- | :--- | :--- |
+   | **魔搭 ModelScope** | 每日免费推理额度 | `https://api-inference.modelscope.cn/v1` | `Qwen/Qwen3.8-Flash-Next` | [ModelScope API 令牌](https://modelscope.cn/my/myaccesstoken) |
+   | **智谱 BigModel** | `glm-4v-flash` 永久免费 | `https://open.bigmodel.cn/api/paas/v4` | `glm-4v-flash` 或 `glm-4.1v-thinking-flash` | [智谱开放平台](https://open.bigmodel.cn/usercenter/apikeys) |
+   | **OpenRouter** | 多款 `:free` 免费视觉模型 | `https://openrouter.ai/api/v1` | `nvidia/nemotron-3.5-super-vl:free` 或 `google/gemma-4-31b-it:free` | [OpenRouter Keys](https://openrouter.ai/keys) |
+   | **任意 OpenAI 兼容服务** | 按各服务商计费 | `https://<你的HTTPS域名>/v1` | 如 `gpt-4o-mini`、`qwen-vl-max` | 对应服务商控制台 |
+
+3. **模式 C · 隐私保护（仅存本机）**：
+   - 保存身份证、付款码、验证码等敏感内容时，开启 **「仅存本机 · 不上云」**；
+   - 该类记忆会自动拦截，**严禁上传云端，也严禁发送给任何外部 AI 模型**。
+
+### 第三步：日常三大核心用法
+
+#### 1. 长按底部 `✦` 光球说话（最推荐 · 自动判断「存」还是「问」）
+- **存记忆（不用先选图）**：按住底部 `✦` 说话，松手即止，例如：
+  - *「明天晚上约朋友去吃海底捞火锅」* → 自动识别为「存记忆」，理解探店动机并自动配实景美食图保存；
+  - *「我车停在地下二层 A36 车位」* → 自动绑定当前位置与停车位临时卡片。
+- **问记忆（自然语言召回）**：按住 `✦` 直接提问，例如：
+  - *「上个月朋友推荐的杭州烧烤店叫什么？」* / *「我的取件码是多少？」*
+  - AI 按语义相关度排序，直接跳入得分最高的记忆详情页，底部浮窗可一键切换其他相关记忆。
+- **一键兜底**：若偶发把「问」误存成了卡片，底部黑色提示条提供 **「其实是想找？去搜索 ›」**，一键撤销存档并立即转入搜索。
+
+#### 2. 轻点底部 `✦` 选图 + 按住补一句
+- 轻点 `✦` 打开捕获面板，点击 **「选图」** 导入照片或截图，再按住底部语音按钮补充 2 秒说明；
+- App 会自动读取照片 **EXIF 拍摄时间/节假日**、**EXIF 经纬度并解析为真实景点/地标名**（而非原始门牌号），再结合画面内容与语音生成结构化记忆卡。
+
+#### 3. 左右滑切三大页签 + 一键行动
+- **此刻（左滑）**：主动情境雷达——展示当前区域、待处理取件码/停车位/临期券，右侧按钮支持 **一键复制码 / 设提醒 / 拉起多地图导航**（自动识别本机已安装的花瓣、高德、百度、腾讯地图）；
+- **拾忆（居中默认）**：全部记忆双列瀑布流，点击右上角 **「问搜」** 可随时输入人话检索；
+- **共享（右滑）**：与家人、朋友、旅行搭子共享记忆流；在 **「空间」** 可创建共享空间、复制邀请码拉人加入。
+
+### 第四步：账号登录与跨设备同步（可选）
+- 本地匿名态即可完整体验核心功能；
+- 如需换机云同步或使用共享空间，进入 **「空间 → 账号与云同步」**，支持华为 `Account Kit` 一键登录或手机验证码登录。
+
+---
+
+## 核心特性一览
+
+- **四域清晰信息架构**：「此刻」主动雷达 · 「拾忆」瀑布流与问搜 · 「共享」协作动态流 · 「空间」专辑与安全中心。
+- **帧同步跟手页签 & 线性马达反馈**：原生 `Tabs` + `onGestureSwipe` + `onAnimationStart` 弹性滑块与 GPU `.scale()` / `.opacity()` 1:1 跟手同步，搭配 `@kit.SensorServiceKit` 分层微震动。
+- **多信号融合意图引擎**：画面像素（多模态 VL）+ EXIF 景点地标 + EXIF 拍摄时间 + 端侧 OCR + 语音口述联合理解动机。
+- **零明文密钥工程规范**：服务端地址、区域、签名证书与 API Key 均不入库，全部通过构建期环境变量 / GitHub Secrets 注入。
 
 ---
 
@@ -133,16 +180,18 @@ entry/src/main/ets/
 
 ## 本地开发与构建
 
-### 1. 配置本地环境变量（不入库）
+### 1. 配置本地后端地址（不入库）
 ```bash
+git clone https://github.com/TimeEternal/memora-harmony.git
+cd memora-harmony
 cp .env.example .env.local
 ```
-在 `.env.local` 中填入你的后端服务地址与区域：
+编辑 `.env.local`，填入你部署的 [`memora-server`](https://github.com/TimeEternal/memora-server) 地址与区域：
 ```ini
 MEMORA_SERVER_BASE_URL=https://<your-api-id>.execute-api.<your-region>.amazonaws.com
 MEMORA_AWS_REGION=<your-region>
 ```
-> 每次执行 `hvigorw` 或在 DevEco Studio 中构建时，`entry/hvigorfile.ts` 会自动读取环境变量或 `.env.local` 生成已忽略的 `entry/src/main/ets/config/LocalEnv.ets`；若未配置，会自动回退到安全占位地址，保证全新克隆即可直接编译通过。
+> 每次执行 `hvigorw` 或在 DevEco Studio 中构建时，`entry/hvigorfile.ts` 会自动读取环境变量或 `.env.local` 生成已忽略的 `entry/src/main/ets/config/LocalEnv.ets`；若未配置则回退至安全占位地址，保证全新克隆可直接编译。
 
 ### 2. 编译与真机安装
 ```bash
@@ -160,7 +209,7 @@ hdc shell aa start -a EntryAbility -b com.timeeternal.memora
 - 推送 `main` 分支：自动注入 Secrets、编译鸿蒙安装包并更新滚动 `latest` Release；
 - 推送 `v*` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`）：自动生成 `git-cliff` 分类更新日志并发布正式 Release。
 
-请在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中配置以下 Secrets：
+Fork 本仓库后，在 **Settings → Secrets and variables → Actions** 中配置以下 Secrets：
 
 | Secret 名称 | 必填 | 说明 |
 | :--- | :---: | :--- |
