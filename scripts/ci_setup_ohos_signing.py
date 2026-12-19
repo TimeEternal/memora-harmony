@@ -115,6 +115,21 @@ def main() -> int:
         print("[ci_setup_ohos_signing] OHOS_SIGNING_BUNDLE_B64 not set; building unsigned artifact.")
 
     BUILD_PROFILE.write_text(json.dumps(bp, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # Generate gitignored LocalEnv.ets from CI secrets (never echo raw URL to logs)
+    server_url = (os.environ.get("MEMORA_SERVER_BASE_URL") or "https://your-memora-api.example.com").strip().rstrip("/")
+    aws_region = (os.environ.get("MEMORA_AWS_REGION") or "us-east-1").strip()
+    local_env_path = ROOT / "entry" / "src" / "main" / "ets" / "config" / "LocalEnv.ets"
+    escaped_url = server_url.replace("'", "\\'")
+    escaped_region = aws_region.replace("'", "\\'")
+    local_env_path.write_text(
+        "// Auto-generated in CI from GitHub Actions Secrets (gitignored).\n"
+        f"export const LOCAL_SERVER_BASE_URL: string = '{escaped_url}';\n"
+        f"export const LOCAL_AWS_REGION: string = '{escaped_region}';\n",
+        encoding="utf-8",
+    )
+    has_custom_url = bool((os.environ.get("MEMORA_SERVER_BASE_URL") or "").strip())
+    print(f"[ci_setup_ohos_signing] Generated LocalEnv.ets (custom_endpoint={has_custom_url}).")
     return 0
 
 

@@ -19,6 +19,7 @@ local.properties
 # Secrets & local env
 .env
 .env.local
+entry/src/main/ets/config/LocalEnv.ets
 
 # OS
 .DS_Store

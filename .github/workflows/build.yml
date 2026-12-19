@@ -64,14 +64,18 @@ jobs:
           echo "HOS_SDK_HOME=$SDK_HOME" >> "$GITHUB_ENV"
           echo "Detected SDK_HOME=$SDK_HOME"
 
-      - name: Align SDK target & inject signing bundle
+      - name: Align SDK target & inject signing bundle + build env
         env:
           OHOS_SIGNING_BUNDLE_B64: ${{ secrets.OHOS_SIGNING_BUNDLE_B64 }}
+          MEMORA_SERVER_BASE_URL: ${{ secrets.MEMORA_SERVER_BASE_URL }}
+          MEMORA_AWS_REGION: ${{ secrets.MEMORA_AWS_REGION }}
         run: python3 scripts/ci_setup_ohos_signing.py
 
       - name: Install OHPM dependencies & build Release APP / HAP
         env:
           HAS_OHOS_SIGNING: ${{ secrets.OHOS_SIGNING_BUNDLE_B64 != '' }}
+          MEMORA_SERVER_BASE_URL: ${{ secrets.MEMORA_SERVER_BASE_URL }}
+          MEMORA_AWS_REGION: ${{ secrets.MEMORA_AWS_REGION }}
         run: |
           ohpm install --all
           mkdir -p dist
