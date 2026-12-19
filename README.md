@@ -16,14 +16,10 @@
 
 ## 界面预览
 
-### 1. 此刻主动雷达 · `✦` 全局语音光球 · 空间专辑中心
 <p align="center">
-  <img src="./docs/screenshots/memora-radar-orb-spaces.jpg" width="100%" alt="拾忆 Memora 此刻主动雷达、全局语音光球与空间专辑中心预览" />
-</p>
-
-### 2. 拾忆双列瀑布流 · 语音极速补一句 · 地理情境详情页
-<p align="center">
-  <img src="./docs/screenshots/memora-feed-voice-detail.jpg" width="100%" alt="拾忆 Memora 瀑布流、语音输入与详情页预览" />
+  <img src="./docs/screenshots/memora-feed.png" width="290" alt="拾忆 · 双列瀑布流与全局语音光球" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="./docs/screenshots/memora-now.png" width="290" alt="此刻 · 主动情境雷达与附近记忆" />
 </p>
 
 ---
