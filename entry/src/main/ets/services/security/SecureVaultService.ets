@@ -1,6 +1,9 @@
 import { asset } from '@kit.AssetStoreKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { AppLogger } from '../../utils/AppLogger';
+
+const ASSET_ERROR_NOT_FOUND: number = 24000002;
 
 /**
  * Hardware-backed secure storage powered by HarmonyOS AssetStoreKit.
@@ -61,8 +64,8 @@ export class SecureVaultService {
       await asset.remove(query);
     } catch (error) {
       const err: BusinessError = error as BusinessError;
-      if (err.code !== 24000002) {
-        // Ignore NOT_FOUND
+      if (err.code !== ASSET_ERROR_NOT_FOUND) {
+        AppLogger.warn('SecureVaultService', `Asset removal failed with code=${err.code}`);
       }
     }
   }
