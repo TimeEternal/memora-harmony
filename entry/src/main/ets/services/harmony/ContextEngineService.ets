@@ -4,9 +4,9 @@ import {
   LocationContext,
   MemoryCard,
   MemoryCategory,
-  VoiceParsePreview,
 } from '../../model/MemoraModels';
 import { MotivationEnrichResponse, PhotoVisionResponse } from '../ai/ByokAiService';
+import { MemoryRecallEngine, SmartSearchAnswer } from './MemoryRecallEngine';
 
 export interface AiCaptureDraft {
   scenarioLabel: string;       // e.g. "停车找车 · 临时卡片"
@@ -32,19 +32,36 @@ export interface AiCaptureDraft {
   sourceBadge: string;         // "端侧瞬时理解" | "AI 动机引擎 (OpenRouter)" | "AI 已理解 (BYOK)"
 }
 
-export interface ScoredRecallCandidate {
-  card: MemoryCard;
-  score: number;
-  matchPercent: number;
+interface SpaceRoutingTarget {
+  spaceId: string;
+  spaceName: string;
 }
 
-export interface SmartSearchAnswer {
-  headline: string;
-  detail: string;
-  matchedCards: MemoryCard[];
-  candidates: ScoredRecallCandidate[];
-  isHighConfidence: boolean;
-}
+const VALID_CATEGORIES: MemoryCategory[] = [
+  'coupon', 'dining', 'notice', 'order', 'pickup', 'parking',
+  'ticket', 'medical', 'travel', 'recipe', 'reference', 'other',
+];
+
+const PARKING_HINTS: string[] = ['车位', '停车', '车库', '泊车', '负一', '负二'];
+const PARKING_FLOOR_HINTS: string[] = ['B1', 'B2', 'B3', '区'];
+const PICKUP_HINTS: string[] = ['取件', '驿站', '快递', '丰巢', '包裹'];
+const TICKET_HINTS: string[] = ['演唱会', '门票', '检票', '开演', '演出', '电影票', '登机', '车次'];
+const MEDICAL_HINTS: string[] = ['复查', '医生', '医院', '门诊', '处方', '体检', '病历'];
+const ORDER_HINTS: string[] = ['订单', '实付', '保修', '质保', '发票', '显示器', '下单'];
+const TRAVEL_HINTS: string[] = ['攻略', '旅游', '云南', '大理', '丽江', '景点', '民宿', '路线'];
+const RECIPE_HINTS: string[] = ['菜谱', '做法', '食谱', '腌制', '烤箱', '食材'];
+const HOME_HINTS: string[] = ['装修', '书桌', '家具', '书房', '瓷砖', '灯具', '定制'];
+const NOTICE_HINTS: string[] = ['改期', '改到', '改至', '通知', '约好', '别忘了'];
+const DINING_HINTS: string[] = [
+  '西湖', '万象城', '爸妈', '烧肉', '烤肉', '烧烤', '餐厅',
+  '火锅', '海底捞', '咖啡', '好吃', '想吃', '吃',
+];
+const COUPON_HINTS: string[] = ['券', '预约', '过期'];
+
+const PARKING_SLOT_CAPTURE_REGEX: RegExp =
+  /([BF负][1-4层]?\s*[-—·]?\s*[A-Z区]?\s*\d{2,4}|\b[A-Z]\s*[-—]?\s*\d{2,4}\b)/i;
+const PICKUP_CODE_CAPTURE_REGEX: RegExp = /\b\d{1,3}-\d{1,3}-\d{2,5}\b/;
+const PRICE_CAPTURE_REGEX: RegExp = /[¥￥]\s*\d+(?:\.\d{1,2})?/;
 
 /**
  * Proactive "Mind-Reader" AI Context, Scenario Inference & Natural-Language Recall Engine.
@@ -56,7 +73,46 @@ export interface SmartSearchAnswer {
  *   and connects it to EXIF GPS + nearby memories.
  */
 export class ContextEngineService {
-  static readonly DAILY_PROACTIVE_PUSH_CAP: number = 3;
+  private static containsAny(text: string, keywords: string[]): boolean {
+    for (let i: number = 0; i < keywords.length; i++) {
+      if (text.includes(keywords[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static firstNonEmptyLine(text: string, maxLen: number, fallback: string): string {
+    const trimmed: string = text.trim();
+    if (trimmed.length === 0) {
+      return fallback;
+    }
+    const first: string = trimmed.split('\n')[0].trim();
+    return first.length > 0 ? first.slice(0, maxLen) : fallback;
+  }
+
+  private static normalizeCategory(raw: string, fallback: MemoryCategory): MemoryCategory {
+    for (let i: number = 0; i < VALID_CATEGORIES.length; i++) {
+      if (VALID_CATEGORIES[i] === raw && raw !== 'other') {
+        return VALID_CATEGORIES[i];
+      }
+    }
+    return fallback;
+  }
+
+  private static resolveTargetSpace(
+    category: MemoryCategory,
+    fallbackSpaceId: string,
+    fallbackSpaceName: string
+  ): SpaceRoutingTarget {
+    if (category === 'dining') {
+      return { spaceId: 'space_dining', spaceName: '周末聚餐' };
+    }
+    if (category === 'reference') {
+      return { spaceId: 'space_home', spaceName: '新家装修' };
+    }
+    return { spaceId: fallbackSpaceId, spaceName: fallbackSpaceName };
+  }
 
   /**
    * Evaluate the single highest-value contextual banner for the Home feed ("此刻为你想起").
@@ -136,7 +192,7 @@ export class ContextEngineService {
   }
 
   /**
-   * Instant 0ms on-device intent & scenario classifier across all 9 life scenarios.
+   * Instant 0ms on-device intent & scenario classifier across all 10 life scenarios.
    * Combines photo OCR text + user voice note + photo EXIF location.
    */
   static inferCaptureDraft(
@@ -148,17 +204,10 @@ export class ContextEngineService {
     const locName: string = photoLocation?.locationName ?? '';
 
     // 1. Parking spot (车位 / 停车场 / B2-086)
-    const parkingSlotMatch: RegExpMatchArray | null = combined.match(
-      /([BF负][1-4层]?\s*[-—·]?\s*[A-Z区]?\s*\d{2,4}|\b[A-Z]\s*[-—]?\s*\d{2,4}\b)/i
-    );
+    const parkingSlotMatch: RegExpMatchArray | null = combined.match(PARKING_SLOT_CAPTURE_REGEX);
     if (
-      combined.includes('车位') ||
-      combined.includes('停车') ||
-      combined.includes('车库') ||
-      combined.includes('泊车') ||
-      combined.includes('负一') ||
-      combined.includes('负二') ||
-      (parkingSlotMatch !== null && (combined.includes('B1') || combined.includes('B2') || combined.includes('B3') || combined.includes('区')))
+      ContextEngineService.containsAny(combined, PARKING_HINTS) ||
+      (parkingSlotMatch !== null && ContextEngineService.containsAny(combined, PARKING_FLOOR_HINTS))
     ) {
       const slot: string = parkingSlotMatch !== null ? parkingSlotMatch[0].replace(/\s+/g, '') : '已拍车位柱';
       return {
@@ -184,15 +233,8 @@ export class ContextEngineService {
     }
 
     // 2. Express pickup code (快递 / 菜鸟 / 丰巢)
-    const pickupMatch: RegExpMatchArray | null = combined.match(/\b\d{1,3}-\d{1,3}-\d{2,5}\b/);
-    if (
-      combined.includes('取件') ||
-      combined.includes('驿站') ||
-      combined.includes('快递') ||
-      combined.includes('丰巢') ||
-      combined.includes('包裹') ||
-      pickupMatch !== null
-    ) {
+    const pickupMatch: RegExpMatchArray | null = combined.match(PICKUP_CODE_CAPTURE_REGEX);
+    if (ContextEngineService.containsAny(combined, PICKUP_HINTS) || pickupMatch !== null) {
       const code: string = pickupMatch !== null ? pickupMatch[0] : '';
       return {
         scenarioLabel: '快递取件 · 临时卡片',
@@ -215,21 +257,12 @@ export class ContextEngineService {
       };
     }
 
-    // 3. Concert / Event / Travel Ticket (演唱会 / 门票 / 高铁 / 电影)
-    if (
-      combined.includes('演唱会') ||
-      combined.includes('门票') ||
-      combined.includes('检票') ||
-      combined.includes('开演') ||
-      combined.includes('演出') ||
-      combined.includes('电影票') ||
-      combined.includes('登机') ||
-      combined.includes('车次')
-    ) {
+    // 3. Concert / Event / Travel Ticket
+    if (ContextEngineService.containsAny(combined, TICKET_HINTS)) {
       return {
         scenarioLabel: '演出/票务 · 自动日程提醒',
         motivationTag: '按时入场',
-        suggestedTitle: ocrText.length > 0 ? ocrText.split('\n')[0].slice(0, 18) : '演出门票与入场信息',
+        suggestedTitle: ContextEngineService.firstNonEmptyLine(ocrText, 18, '演出门票与入场信息'),
         suggestedNote: '已提取入场时间与地点，演出前提前提醒并支持一键导航到场馆',
         category: 'ticket',
         spaceId: 'space_personal',
@@ -244,19 +277,10 @@ export class ContextEngineService {
       };
     }
 
-    // 4. Doctor Follow-up / Medical (医生 / 复查 / 医院 / 体检)
-    if (
-      combined.includes('复查') ||
-      combined.includes('医生') ||
-      combined.includes('医院') ||
-      combined.includes('门诊') ||
-      combined.includes('处方') ||
-      combined.includes('体检') ||
-      combined.includes('病历')
-    ) {
-      const hint: string = combined.includes('三个月') || combined.includes('3个月')
-        ? '3个月后复查'
-        : '复查待提醒';
+    // 4. Doctor Follow-up / Medical
+    if (ContextEngineService.containsAny(combined, MEDICAL_HINTS)) {
+      const hint: string =
+        combined.includes('三个月') || combined.includes('3个月') ? '3个月后复查' : '复查待提醒';
       return {
         scenarioLabel: '医疗复查 · 周期提醒',
         motivationTag: '复查防忘',
@@ -275,18 +299,9 @@ export class ContextEngineService {
       };
     }
 
-    // 5. Shopping Order & Warranty (订单 / 保修 / 实付 / 发票 / 显示器)
-    const priceMatch: RegExpMatchArray | null = combined.match(/[¥￥]\s*\d+(?:\.\d{1,2})?/);
-    if (
-      combined.includes('订单') ||
-      combined.includes('实付') ||
-      combined.includes('保修') ||
-      combined.includes('质保') ||
-      combined.includes('发票') ||
-      combined.includes('显示器') ||
-      combined.includes('下单') ||
-      priceMatch !== null
-    ) {
+    // 5. Shopping Order & Warranty
+    const priceMatch: RegExpMatchArray | null = combined.match(PRICE_CAPTURE_REGEX);
+    if (ContextEngineService.containsAny(combined, ORDER_HINTS) || priceMatch !== null) {
       const price: string = priceMatch !== null ? priceMatch[0].replace(/\s+/g, '') : '';
       return {
         scenarioLabel: '购物订单 · 价格与质保归档',
@@ -307,17 +322,8 @@ export class ContextEngineService {
       };
     }
 
-    // 6. Travel Guide (攻略 / 旅游 / 云南 / 景点 / 路线)
-    if (
-      combined.includes('攻略') ||
-      combined.includes('旅游') ||
-      combined.includes('云南') ||
-      combined.includes('大理') ||
-      combined.includes('丽江') ||
-      combined.includes('景点') ||
-      combined.includes('民宿') ||
-      combined.includes('路线')
-    ) {
+    // 6. Travel Guide
+    if (ContextEngineService.containsAny(combined, TRAVEL_HINTS)) {
       const dest: string = combined.includes('云南')
         ? '云南'
         : (combined.includes('大理')
@@ -340,19 +346,12 @@ export class ContextEngineService {
       };
     }
 
-    // 7. Recipe (菜谱 / 做法 / 食谱)
-    if (
-      combined.includes('菜谱') ||
-      combined.includes('做法') ||
-      combined.includes('食谱') ||
-      combined.includes('腌制') ||
-      combined.includes('烤箱') ||
-      combined.includes('食材')
-    ) {
+    // 7. Recipe
+    if (ContextEngineService.containsAny(combined, RECIPE_HINTS)) {
       return {
         scenarioLabel: '菜谱食谱 · 自动归类',
         motivationTag: '想学做菜',
-        suggestedTitle: ocrText.length > 0 ? ocrText.split('\n')[0].slice(0, 16) : '想做的菜谱收藏',
+        suggestedTitle: ContextEngineService.firstNonEmptyLine(ocrText, 16, '想做的菜谱收藏'),
         suggestedNote: '自动归入食谱灵感，周末买菜做饭随时一搜找到',
         category: 'recipe',
         spaceId: 'space_personal',
@@ -364,20 +363,12 @@ export class ContextEngineService {
       };
     }
 
-    // 8. Home Renovation (装修 / 书桌 / 家具 / 书房)
-    if (
-      combined.includes('装修') ||
-      combined.includes('书桌') ||
-      combined.includes('家具') ||
-      combined.includes('书房') ||
-      combined.includes('瓷砖') ||
-      combined.includes('灯具') ||
-      combined.includes('定制')
-    ) {
+    // 8. Home Renovation
+    if (ContextEngineService.containsAny(combined, HOME_HINTS)) {
       return {
         scenarioLabel: '装修灵感 · 归入《新家装修》',
         motivationTag: '装修对比',
-        suggestedTitle: ocrText.length > 0 ? ocrText.split('\n')[0].slice(0, 16) : '新家装修参考灵感',
+        suggestedTitle: ContextEngineService.firstNonEmptyLine(ocrText, 16, '新家装修参考灵感'),
         suggestedNote: '自动归入共享空间《新家装修》，和家人同步对比方案不再重复搜',
         category: 'reference',
         spaceId: 'space_home',
@@ -391,19 +382,12 @@ export class ContextEngineService {
       };
     }
 
-    // 9. Chat Promise / Notice Reschedule (改期 / 通知 / 约好 / 聊天)
-    if (
-      combined.includes('改期') ||
-      combined.includes('改到') ||
-      combined.includes('改至') ||
-      combined.includes('通知') ||
-      combined.includes('约好') ||
-      combined.includes('别忘了')
-    ) {
+    // 9. Chat Promise / Notice Reschedule
+    if (ContextEngineService.containsAny(combined, NOTICE_HINTS)) {
       return {
         scenarioLabel: '约定/通知 · 自动提取事项',
         motivationTag: '别忘约定',
-        suggestedTitle: ocrText.length > 0 ? ocrText.split('\n')[0].slice(0, 18) : '重要约定与通知记录',
+        suggestedTitle: ContextEngineService.firstNonEmptyLine(ocrText, 18, '重要约定与通知记录'),
         suggestedNote: '自动提取约定事项与时间节点，临近时主动提醒不遗漏',
         category: 'notice',
         spaceId: 'space_personal',
@@ -417,22 +401,7 @@ export class ContextEngineService {
     }
 
     // 10. Dining / Coupon / Location Photo
-    if (
-      combined.includes('西湖') ||
-      combined.includes('万象城') ||
-      combined.includes('爸妈') ||
-      combined.includes('烧肉') ||
-      combined.includes('烤肉') ||
-      combined.includes('烧烤') ||
-      combined.includes('餐厅') ||
-      combined.includes('火锅') ||
-      combined.includes('海底捞') ||
-      combined.includes('咖啡') ||
-      combined.includes('好吃') ||
-      combined.includes('想吃') ||
-      combined.includes('吃')
-    ) {
-      // Extract clean spoken title from user sentence instead of overwriting with raw location!
+    if (ContextEngineService.containsAny(combined, DINING_HINTS)) {
       const spokenSnippet: string = voiceNote
         .trim()
         .replace(/[，。！？,!?\s]+/g, ' ')
@@ -500,11 +469,11 @@ export class ContextEngineService {
     }
 
     const fallbackCat: MemoryCategory =
-      combined.includes('券') || combined.includes('预约') || combined.includes('过期') ? 'coupon' : 'other';
+      ContextEngineService.containsAny(combined, COUPON_HINTS) ? 'coupon' : 'other';
     return {
       scenarioLabel: fallbackCat === 'coupon' ? '凭证/卡券 · 期限守护' : '随手拾忆 · 自动归档',
       motivationTag: fallbackCat === 'coupon' ? '到期前用' : '随手记事',
-      suggestedTitle: ocrText.length > 0 ? ocrText.split('\n')[0].slice(0, 18) : '随手拾起的记忆',
+      suggestedTitle: ContextEngineService.firstNonEmptyLine(ocrText, 18, '随手拾起的记忆'),
       suggestedNote:
         fallbackCat === 'coupon'
           ? '识别为有期限凭证，临近截止日期前主动提醒预约使用'
@@ -607,20 +576,12 @@ export class ContextEngineService {
       imgSource = 'AI 联网配图';
     }
 
-    const cat: MemoryCategory =
-      resp.category === 'dining' ||
-      resp.category === 'parking' ||
-      resp.category === 'pickup' ||
-      resp.category === 'ticket' ||
-      resp.category === 'order' ||
-      resp.category === 'medical' ||
-      resp.category === 'travel' ||
-      resp.category === 'recipe' ||
-      resp.category === 'notice' ||
-      resp.category === 'reference' ||
-      resp.category === 'coupon'
-        ? resp.category
-        : base.category;
+    const cat: MemoryCategory = ContextEngineService.normalizeCategory(resp.category, base.category);
+    const spaceTarget: SpaceRoutingTarget = ContextEngineService.resolveTargetSpace(
+      cat,
+      base.spaceId,
+      base.spaceName
+    );
 
     return {
       scenarioLabel: `${resp.motivationTag} · AI 动机引擎`,
@@ -629,8 +590,8 @@ export class ContextEngineService {
       suggestedNote:
         resp.motivationSummary.length > 0 ? resp.motivationSummary : base.suggestedNote,
       category: cat,
-      spaceId: cat === 'dining' ? 'space_dining' : (cat === 'reference' ? 'space_home' : base.spaceId),
-      spaceName: cat === 'dining' ? '周末聚餐' : (cat === 'reference' ? '新家装修' : base.spaceName),
+      spaceId: spaceTarget.spaceId,
+      spaceName: spaceTarget.spaceName,
       isTemporary: cat === 'parking' || cat === 'pickup' || base.isTemporary,
       urgencyBadge:
         resp.suggestedRemindHint !== null && resp.suggestedRemindHint.length > 0
@@ -661,20 +622,12 @@ export class ContextEngineService {
     base: AiCaptureDraft,
     vision: PhotoVisionResponse
   ): AiCaptureDraft {
-    const cat: MemoryCategory =
-      vision.category === 'dining' ||
-      vision.category === 'parking' ||
-      vision.category === 'pickup' ||
-      vision.category === 'ticket' ||
-      vision.category === 'order' ||
-      vision.category === 'medical' ||
-      vision.category === 'travel' ||
-      vision.category === 'recipe' ||
-      vision.category === 'notice' ||
-      vision.category === 'reference' ||
-      vision.category === 'coupon'
-        ? vision.category
-        : base.category;
+    const cat: MemoryCategory = ContextEngineService.normalizeCategory(vision.category, base.category);
+    const spaceTarget: SpaceRoutingTarget = ContextEngineService.resolveTargetSpace(
+      cat,
+      base.spaceId,
+      base.spaceName
+    );
 
     const providerLabel: string = vision.model.startsWith('modelscope:')
       ? 'AI 已看懂画面 (Qwen3.8)'
@@ -687,8 +640,8 @@ export class ContextEngineService {
       suggestedNote:
         vision.motivationSummary.length > 0 ? vision.motivationSummary : base.suggestedNote,
       category: cat,
-      spaceId: cat === 'dining' ? 'space_dining' : (cat === 'reference' ? 'space_home' : base.spaceId),
-      spaceName: cat === 'dining' ? '周末聚餐' : (cat === 'reference' ? '新家装修' : base.spaceName),
+      spaceId: spaceTarget.spaceId,
+      spaceName: spaceTarget.spaceName,
       isTemporary: cat === 'parking' || cat === 'pickup' || base.isTemporary,
       urgencyBadge:
         vision.suggestedRemindHint !== null && vision.suggestedRemindHint.length > 0
@@ -709,296 +662,11 @@ export class ContextEngineService {
     };
   }
 
-  /**
-   * High-precision classifier distinguishing SAVE ("存记忆") vs ASK ("取/问记忆").
-   *
-   * Priority order:
-   * 1. Explicit SAVE imperatives ("帮我记", "记住", "存一下", "提醒我", "别忘了") -> 'save'
-   * 2. Explicit ASK imperatives ("帮我找", "查一下", "搜一下", "看看我存的") -> 'ask'
-   * 3. Concrete recorded values/plans (pickup codes, parking slots, "明天去吃...", "很好吃", "花了...") -> 'save'
-   * 4. Question words / recall patterns ("叫什么", "在哪", "多少钱", "有哪些", "快到期", "上次那家", "？") -> 'ask'
-   * 5. Default -> 'save'
-   */
   static classifyVoiceIntent(sentence: string): 'ask' | 'save' {
-    const q: string = sentence.trim().toLowerCase();
-    if (q.length === 0) {
-      return 'save';
-    }
-
-    // 1. Explicit SAVE verbs always win
-    const explicitSaveVerbs: string[] = [
-      '帮我记', '记一下', '记住', '记下来', '存一下', '保存', '提醒我', '别忘了', '记得', '记个',
-    ];
-    for (let i: number = 0; i < explicitSaveVerbs.length; i++) {
-      if (q.includes(explicitSaveVerbs[i])) {
-        return 'save';
-      }
-    }
-
-    // 2. Explicit ASK / lookup verbs always win
-    const explicitAskVerbs: string[] = [
-      '帮我找', '帮我查', '找一下', '查一下', '搜一下', '翻一下', '看看我', '找找', '查查', '搜搜',
-    ];
-    for (let i: number = 0; i < explicitAskVerbs.length; i++) {
-      if (q.includes(explicitAskVerbs[i])) {
-        return 'ask';
-      }
-    }
-
-    // 3. Explicit question structures -> ASK
-    const explicitQuestions: string[] = [
-      '？', '?', '在哪', '哪里', '停哪', '叫什么', '是什么', '多少钱', '多少',
-      '几个', '有哪些', '什么时候', '几点', '哪家', '怎么去', '有没有', '是不是',
-      '快到期', '快过期', '到期了吗', '过保了吗',
-    ];
-    for (let i: number = 0; i < explicitQuestions.length; i++) {
-      if (q.includes(explicitQuestions[i])) {
-        return 'ask';
-      }
-    }
-
-    // 4. Past-recall phrases without concrete new facts -> ASK
-    const hasPastAnchor: boolean =
-      q.includes('上次') || q.includes('之前') || q.includes('上个月') || q.includes('去年') || q.includes('存的') || q.includes('收藏的');
-    const hasNewFactSignal: boolean =
-      /\b\d{1,3}-\d{1,3}-\d{2,5}\b/.test(q) ||
-      /[bf负][1-4层]?\s*[-—·]?\s*[a-z区]?\s*\d{2,4}/i.test(q) ||
-      q.includes('停在') ||
-      q.includes('很好吃') ||
-      q.includes('太好吃') ||
-      q.includes('明天去') ||
-      q.includes('后天去') ||
-      q.includes('周末去') ||
-      q.includes('周五去') ||
-      q.includes('想去') ||
-      q.includes('想吃');
-
-    if (hasPastAnchor && !hasNewFactSignal) {
-      return 'ask';
-    }
-
-    // Bare recall queries like "我车停哪", "取件码", "快递码" (without an actual code value!)
-    if ((q === '取件码' || q === '快递码' || q === '停车位' || q === '车位') && !hasNewFactSignal) {
-      return 'ask';
-    }
-
-    return 'save';
+    return MemoryRecallEngine.classifyVoiceIntent(sentence);
   }
 
-  /**
-   * Natural-Language Smart Recall Search:
-   * Understands conversational Chinese questions like:
-   * - "上个月朋友推荐的那家杭州烧烤店叫什么？"
-   * - "我最近有什么事情快到期了？"
-   * - "我车停在哪了？"
-   * - "菜鸟取件码是多少？"
-   */
   static smartSearchMemories(query: string, allMemories: MemoryCard[]): SmartSearchAnswer | null {
-    const q: string = query.trim();
-    if (q.length === 0) {
-      return null;
-    }
-
-    const active: MemoryCard[] = allMemories.filter((m: MemoryCard) => m.lifecycle !== 'deleted');
-    const qLower: string = q.toLowerCase();
-
-    // Intent A: Expiring / Deadline / Follow-up questions
-    if (
-      qLower.includes('到期') ||
-      qLower.includes('快过') ||
-      qLower.includes('截止') ||
-      qLower.includes('预约') ||
-      qLower.includes('待办') ||
-      qLower.includes('提醒') ||
-      qLower.includes('复查')
-    ) {
-      const dueCards: MemoryCard[] = active.filter(
-        (m: MemoryCard) =>
-          (m.urgencyBadge !== undefined && m.urgencyBadge.length > 0) ||
-          m.category === 'coupon' ||
-          m.category === 'notice' ||
-          m.category === 'medical' ||
-          m.category === 'ticket'
-      );
-      if (dueCards.length > 0) {
-        const titles: string = dueCards
-          .slice(0, 2)
-          .map((c: MemoryCard) => `《${c.title}》(${c.urgencyBadge ?? '待处理'})`)
-          .join('、');
-        const cands: ScoredRecallCandidate[] = dueCards.map((c: MemoryCard, idx: number) => {
-          const item: ScoredRecallCandidate = {
-            card: c,
-            score: 12 - idx * 2,
-            matchPercent: Math.max(68, 96 - idx * 9),
-          };
-          return item;
-        });
-        return {
-          headline: `为你找到 ${dueCards.length} 条临近待处理记忆`,
-          detail: `最紧迫的是 ${titles}，建议优先处理。`,
-          matchedCards: dueCards,
-          candidates: cands,
-          isHighConfidence: dueCards.length === 1,
-        };
-      }
-    }
-
-    // Intent B: Parking spot recall
-    if (qLower.includes('车停') || qLower.includes('车位') || qLower.includes('停车') || qLower.includes('找车')) {
-      const parkCards: MemoryCard[] = active.filter(
-        (m: MemoryCard) => m.category === 'parking' || m.title.includes('车位') || m.userNote.includes('停车')
-      );
-      if (parkCards.length > 0) {
-        const latest: MemoryCard = parkCards[0];
-        const cands: ScoredRecallCandidate[] = parkCards.map((c: MemoryCard, idx: number) => {
-          const item: ScoredRecallCandidate = {
-            card: c,
-            score: 15 - idx * 3,
-            matchPercent: Math.max(72, 98 - idx * 10),
-          };
-          return item;
-        });
-        return {
-          headline: `最近停车记录：${latest.title}`,
-          detail: latest.location !== undefined
-            ? `位于 ${latest.location.locationName} · ${latest.userNote}`
-            : latest.userNote,
-          matchedCards: parkCards,
-          candidates: cands,
-          isHighConfidence: true,
-        };
-      }
-    }
-
-    // Intent C: Conversational keyword + synonym scoring across all memories
-    const stopWords: string[] = [
-      '上个月', '去年', '之前', '最近', '朋友', '推荐', '那家', '什么', '叫什么', '有哪些',
-      '多少钱', '多少', '在哪', '哪里', '时候', '事情', '我的', '我', '的', '了', '吗', '呢', '？', '?', '，', '。',
-    ];
-    let stripped: string = qLower;
-    for (let i: number = 0; i < stopWords.length; i++) {
-      stripped = stripped.split(stopWords[i]).join(' ');
-    }
-
-    // Build expanded semantic terms
-    const baseTokens: string[] = stripped
-      .split(/\s+/)
-      .filter((t: string) => t.length > 0);
-    const expanded: string[] = [];
-    for (let i: number = 0; i < baseTokens.length; i++) {
-      const tok: string = baseTokens[i];
-      expanded.push(tok);
-      // Also split 2-char Chinese bigrams for flexible matching (e.g. "杭州烧烤店" -> "杭州", "烧烤")
-      if (tok.length >= 3) {
-        for (let j: number = 0; j < tok.length - 1; j++) {
-          expanded.push(tok.slice(j, j + 2));
-        }
-      }
-    }
-
-    // Synonym expansion
-    const synMap: Record<string, string[]> = {
-      '烧烤': ['烧肉', '烤肉', '炭火'],
-      '烤肉': ['烧肉', '炭火'],
-      '杭州': ['西湖', '上城', '拱墅'],
-      '吃饭': ['聚餐', '烧肉', '餐厅', '双人餐'],
-      '聚会': ['聚餐', '包间'],
-      '快递': ['取件', '驿站', '菜鸟'],
-      '桌子': ['书桌', '原木', '家具'],
-      '装修': ['书桌', '家居', '物业'],
-      '多少钱': ['198', '实付', '元', '¥'],
-    };
-
-    const finalTerms: string[] = [];
-    for (let i: number = 0; i < expanded.length; i++) {
-      const term: string = expanded[i];
-      if (!finalTerms.includes(term)) {
-        finalTerms.push(term);
-      }
-      const syns: string[] | undefined = synMap[term];
-      if (syns !== undefined) {
-        for (let s: number = 0; s < syns.length; s++) {
-          if (!finalTerms.includes(syns[s])) {
-            finalTerms.push(syns[s]);
-          }
-        }
-      }
-    }
-
-    interface ScoredCard {
-      card: MemoryCard;
-      score: number;
-    }
-
-    const scored: ScoredCard[] = [];
-    for (let i: number = 0; i < active.length; i++) {
-      const m: MemoryCard = active[i];
-      const tags: string = m.aiFields?.implicitTags ? m.aiFields.implicitTags.join(' ') : '';
-      const haystack: string =
-        `${m.title} ${m.userNote} ${m.ocrText} ${m.spaceName} ${tags} ${m.capturedAt ?? ''} ${m.capturedTimeLabel ?? ''} ${m.updatedAtLabel} ${m.location?.locationName ?? ''} ${m.location?.businessDistrict ?? ''} ${m.location?.fullAddress ?? ''} ${m.aiFields?.amountPaid ?? ''} ${m.aiFields?.pickupOrVoucherCode ?? ''}`.toLowerCase();
-
-      let score: number = 0;
-      if (haystack.includes(qLower)) {
-        score += 10;
-      }
-      for (let t: number = 0; t < finalTerms.length; t++) {
-        if (finalTerms[t].length >= 1 && haystack.includes(finalTerms[t])) {
-          score += finalTerms[t].length >= 2 ? 3 : 1;
-        }
-      }
-      if (score > 0) {
-        scored.push({ card: m, score });
-      }
-    }
-
-    scored.sort((a: ScoredCard, b: ScoredCard) => b.score - a.score);
-    const matched: MemoryCard[] = scored.map((s: ScoredCard) => s.card);
-
-    if (matched.length === 0) {
-      return null;
-    }
-
-    const maxScore: number = scored[0].score;
-    const secondScore: number = scored.length > 1 ? scored[1].score : 0;
-    const candidates: ScoredRecallCandidate[] = scored.map((s: ScoredCard) => {
-      const pct: number = Math.min(99, Math.max(55, Math.round((s.score / Math.max(maxScore, 1)) * 96)));
-      const item: ScoredRecallCandidate = {
-        card: s.card,
-        score: s.score,
-        matchPercent: pct,
-      };
-      return item;
-    });
-    const isHighConf: boolean = scored.length === 1 || (maxScore >= 6 && maxScore >= secondScore + 3);
-
-    const top: MemoryCard = matched[0];
-    const locBit: string = top.location !== undefined ? `，位置在 ${top.location.locationName}` : '';
-    const codeBit: string =
-      top.aiFields?.pickupOrVoucherCode !== undefined ? `（码：${top.aiFields.pickupOrVoucherCode}）` : '';
-    const amountBit: string =
-      top.aiFields?.amountPaid !== undefined ? `（实付 ${top.aiFields.amountPaid}）` : '';
-
-    return {
-      headline: `最匹配：《${top.title}》${codeBit}${amountBit}`,
-      detail: `你的备注：“${top.userNote}”${locBit}。共找到 ${matched.length} 条相关记忆。`,
-      matchedCards: matched,
-      candidates,
-      isHighConfidence: isHighConf,
-    };
-  }
-
-  /**
-   * Legacy helper kept for compatibility with existing callers.
-   */
-  static inferFromVoiceSentence(sentence: string): VoiceParsePreview {
-    const draft: AiCaptureDraft = ContextEngineService.inferCaptureDraft('', sentence, undefined);
-    return {
-      inferredLocation: draft.inferredLocationName ?? '当前位置线索',
-      inferredDistrict: draft.inferredDistrict ?? '西湖商圈',
-      inferredSpaceId: draft.spaceId,
-      inferredSpaceName: draft.spaceName,
-      inferredCategory: draft.category,
-      inferredHint: draft.scenarioLabel,
-    };
+    return MemoryRecallEngine.smartSearchMemories(query, allMemories);
   }
 }

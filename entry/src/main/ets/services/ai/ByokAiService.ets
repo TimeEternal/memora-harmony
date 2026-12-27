@@ -1,5 +1,6 @@
 import { http } from '@kit.NetworkKit';
 import { ByokConfig, ExtractedFields } from '../../model/MemoraModels';
+import { HttpClient } from '../network/HttpClient';
 
 interface ByokChatMessage {
   role: string;
@@ -130,19 +131,34 @@ const BYOK_SYSTEM_PROMPT =
  * BYOK (Bring Your Own Key) client-side direct AI enhancement service.
  *
  * Privacy & security guarantees:
- * 1. Sensitive screenshots (ID cards, payment codes, OTP SMS) are blocked locally from ANY cloud call.
+ * 1. Sensitive screenshots or notes (ID cards, payment codes, OTP SMS) are blocked locally from ANY cloud call.
  * 2. User API keys are stored only in HarmonyOS AssetStoreKit, bound to an HTTPS domain,
  *    never sent to memora-server, never written to logs or export bundles.
  * 3. Optional prototype free channel sends ONLY non-sensitive OCR text + user note to memora-server.
  */
 export class ByokAiService {
-  static isLikelySensitive(ocrText: string): boolean {
+  private static instance: ByokAiService | null = null;
+
+  static getInstance(): ByokAiService {
+    if (ByokAiService.instance === null) {
+      ByokAiService.instance = new ByokAiService();
+    }
+    return ByokAiService.instance;
+  }
+
+  static isLikelySensitive(text: string): boolean {
     for (let i: number = 0; i < SENSITIVE_PATTERNS.length; i++) {
-      if (SENSITIVE_PATTERNS[i].test(ocrText)) {
+      if (SENSITIVE_PATTERNS[i].test(text)) {
         return true;
       }
     }
     return false;
+  }
+
+  private static assertNotSensitive(ocrText: string, userNote: string): void {
+    if (ByokAiService.isLikelySensitive(ocrText) || ByokAiService.isLikelySensitive(userNote)) {
+      throw new Error('SENSITIVE_CONTENT_BLOCKED_FROM_CLOUD');
+    }
   }
 
   /**
@@ -154,14 +170,13 @@ export class ByokAiService {
     ocrText: string,
     userNote: string
   ): Promise<ExtractedFields> {
-    if (!config.baseUrl.startsWith('https://')) {
+    const normalizedBaseUrl: string = HttpClient.normalizeBaseUrl(config.baseUrl);
+    if (!normalizedBaseUrl.startsWith('https://')) {
       throw new Error('BYOK_HTTPS_REQUIRED');
     }
-    if (ByokAiService.isLikelySensitive(ocrText)) {
-      throw new Error('SENSITIVE_CONTENT_BLOCKED_FROM_CLOUD');
-    }
+    ByokAiService.assertNotSensitive(ocrText, userNote);
 
-    const endpoint: string = `${config.baseUrl.replace(/\/$/, '')}/chat/completions`;
+    const endpoint: string = `${normalizedBaseUrl}/chat/completions`;
     const systemMsg: ByokChatMessage = { role: 'system', content: BYOK_SYSTEM_PROMPT };
     const userMsg: ByokChatMessage = {
       role: 'user',
@@ -171,39 +186,41 @@ export class ByokAiService {
       model: config.model,
       messages: [systemMsg, userMsg],
     };
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
+    const extraHeaders: Record<string, string> = {
       'X-Title': 'Memora HarmonyOS',
     };
 
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(endpoint, {
-        method: http.RequestMethod.POST,
-        header: headers,
-        extraData: JSON.stringify(body),
-      });
+    const rawResp: string = await HttpClient.requestText({
+      url: endpoint,
+      method: http.RequestMethod.POST,
+      accessToken: apiKey,
+      extraHeaders,
+      bodyJson: JSON.stringify(body),
+      errorPrefix: 'BYOK_UPSTREAM_ERROR',
+      connectTimeout: 10000,
+      readTimeout: 25000,
+    });
 
-      if (resp.responseCode !== 200) {
-        throw new Error(`BYOK_UPSTREAM_ERROR_${resp.responseCode}`);
-      }
-
-      const payload = JSON.parse(String(resp.result)) as Record<string, Object>;
-      const choices = payload['choices'] as Array<Record<string, Object>>;
-      const msg = choices[0]['message'] as Record<string, string>;
-      const rawContent: string = msg['content'] ?? '{}';
-      const start: number = rawContent.indexOf('{');
-      const end: number = rawContent.lastIndexOf('}');
-      if (start < 0 || end <= start) {
-        throw new Error('BYOK_INVALID_JSON');
-      }
-      const parsed = JSON.parse(rawContent.slice(start, end + 1)) as ExtractedFields;
-      parsed.modelSource = `byok:${config.model}`;
-      return parsed;
-    } finally {
-      req.destroy();
+    const payload: Record<string, Object> = HttpClient.parseJsonObject(rawResp, 'BYOK_INVALID_JSON');
+    const rawChoices: Object | null | undefined = payload['choices'];
+    if (!Array.isArray(rawChoices) || rawChoices.length === 0) {
+      throw new Error('BYOK_INVALID_RESPONSE');
     }
+    const choices: Array<Record<string, Object>> = rawChoices as Array<Record<string, Object>>;
+    const rawMessage: Object | null | undefined = choices[0]['message'];
+    if (rawMessage === undefined || rawMessage === null || typeof rawMessage !== 'object') {
+      throw new Error('BYOK_INVALID_RESPONSE');
+    }
+    const msg: Record<string, Object> = rawMessage as Record<string, Object>;
+    const rawContent: string = String(msg['content'] ?? '{}');
+    const start: number = rawContent.indexOf('{');
+    const end: number = rawContent.lastIndexOf('}');
+    if (start < 0 || end <= start) {
+      throw new Error('BYOK_INVALID_JSON');
+    }
+    const parsed: ExtractedFields = JSON.parse(rawContent.slice(start, end + 1)) as ExtractedFields;
+    parsed.modelSource = `byok:${config.model}`;
+    return parsed;
   }
 
   /**
@@ -216,31 +233,24 @@ export class ByokAiService {
     ocrText: string,
     userNote: string
   ): Promise<ExtractedFields> {
-    if (ByokAiService.isLikelySensitive(ocrText)) {
-      throw new Error('SENSITIVE_CONTENT_BLOCKED_FROM_CLOUD');
-    }
+    ByokAiService.assertNotSensitive(ocrText, userNote);
 
     const body: FreeExtractBody = { ocrText, userNote };
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${accessToken}`,
-    };
-
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(`${serverBaseUrl.replace(/\/$/, '')}/v1/ai/free-extract`, {
-        method: http.RequestMethod.POST,
-        header: headers,
-        extraData: JSON.stringify(body),
-      });
-      if (resp.responseCode !== 200) {
-        throw new Error(`FREE_CHANNEL_FAILED_${resp.responseCode}`);
-      }
-      const data = JSON.parse(String(resp.result)) as Record<string, Object>;
-      return data['fields'] as ExtractedFields;
-    } finally {
-      req.destroy();
+    const raw: string = await HttpClient.requestText({
+      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/ai/free-extract`,
+      method: http.RequestMethod.POST,
+      accessToken,
+      bodyJson: JSON.stringify(body),
+      errorPrefix: 'FREE_CHANNEL_FAILED',
+      connectTimeout: 10000,
+      readTimeout: 20000,
+    });
+    const data: Record<string, Object> = HttpClient.parseJsonObject(raw, 'FREE_CHANNEL_INVALID_JSON');
+    const rawFields: Object | null | undefined = data['fields'];
+    if (rawFields === undefined || rawFields === null) {
+      throw new Error('FREE_CHANNEL_INVALID_JSON');
     }
+    return rawFields as ExtractedFields;
   }
 
   /**
@@ -256,9 +266,7 @@ export class ByokAiService {
     currentDistrict: string,
     recentMemories: RecentMemoryHintPayload[]
   ): Promise<MotivationEnrichResponse> {
-    if (ByokAiService.isLikelySensitive(ocrText) || ByokAiService.isLikelySensitive(voiceText)) {
-      throw new Error('SENSITIVE_CONTENT_BLOCKED_FROM_CLOUD');
-    }
+    ByokAiService.assertNotSensitive(ocrText, voiceText);
 
     const body: MotivationEnrichBody = {
       voiceText,
@@ -267,29 +275,16 @@ export class ByokAiService {
       currentDistrict,
       recentMemories,
     };
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (accessToken.length > 0) {
-      headers['Authorization'] = `Bearer ${accessToken}`;
-    }
-
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(`${serverBaseUrl.replace(/\/$/, '')}/v1/ai/enrich-motivation`, {
-        method: http.RequestMethod.POST,
-        header: headers,
-        extraData: JSON.stringify(body),
-        connectTimeout: 12000,
-        readTimeout: 20000,
-      });
-      if (resp.responseCode !== 200) {
-        throw new Error(`MOTIVATION_ENRICH_FAILED_${resp.responseCode}`);
-      }
-      return JSON.parse(String(resp.result)) as MotivationEnrichResponse;
-    } finally {
-      req.destroy();
-    }
+    const raw: string = await HttpClient.requestText({
+      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/ai/enrich-motivation`,
+      method: http.RequestMethod.POST,
+      accessToken: accessToken.length > 0 ? accessToken : undefined,
+      bodyJson: JSON.stringify(body),
+      errorPrefix: 'MOTIVATION_ENRICH_FAILED',
+      connectTimeout: 12000,
+      readTimeout: 20000,
+    });
+    return JSON.parse(raw) as MotivationEnrichResponse;
   }
 
   /**
@@ -308,25 +303,15 @@ export class ByokAiService {
       rawAddress,
       rawDistrict,
     };
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(`${serverBaseUrl.replace(/\/$/, '')}/v1/geo/resolve-poi`, {
-        method: http.RequestMethod.POST,
-        header: headers,
-        extraData: JSON.stringify(body),
-        connectTimeout: 5000,
-        readTimeout: 7000,
-      });
-      if (resp.responseCode !== 200) {
-        throw new Error(`RESOLVE_POI_FAILED_${resp.responseCode}`);
-      }
-      return JSON.parse(String(resp.result)) as ResolvedPoiResponse;
-    } finally {
-      req.destroy();
-    }
+    const raw: string = await HttpClient.requestText({
+      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/geo/resolve-poi`,
+      method: http.RequestMethod.POST,
+      bodyJson: JSON.stringify(body),
+      errorPrefix: 'RESOLVE_POI_FAILED',
+      connectTimeout: 5000,
+      readTimeout: 7000,
+    });
+    return JSON.parse(raw) as ResolvedPoiResponse;
   }
 
   /**
@@ -338,25 +323,15 @@ export class ByokAiService {
     memories: RouteMemorySummaryPayload[]
   ): Promise<RouteVoiceIntentResponse> {
     const body: RouteVoiceIntentBody = { voiceText, memories };
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(`${serverBaseUrl.replace(/\/$/, '')}/v1/ai/route-intent`, {
-        method: http.RequestMethod.POST,
-        header: headers,
-        extraData: JSON.stringify(body),
-        connectTimeout: 4500,
-        readTimeout: 6500,
-      });
-      if (resp.responseCode !== 200) {
-        throw new Error(`ROUTE_INTENT_FAILED_${resp.responseCode}`);
-      }
-      return JSON.parse(String(resp.result)) as RouteVoiceIntentResponse;
-    } finally {
-      req.destroy();
-    }
+    const raw: string = await HttpClient.requestText({
+      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/ai/route-intent`,
+      method: http.RequestMethod.POST,
+      bodyJson: JSON.stringify(body),
+      errorPrefix: 'ROUTE_INTENT_FAILED',
+      connectTimeout: 4500,
+      readTimeout: 6500,
+    });
+    return JSON.parse(raw) as RouteVoiceIntentResponse;
   }
 
   /**
@@ -371,9 +346,8 @@ export class ByokAiService {
     locationName: string,
     photoTakenLabel: string
   ): Promise<PhotoVisionResponse> {
-    if (ByokAiService.isLikelySensitive(ocrText) || ByokAiService.isLikelySensitive(userNote)) {
-      throw new Error('SENSITIVE_CONTENT_BLOCKED_FROM_CLOUD');
-    }
+    ByokAiService.assertNotSensitive(ocrText, userNote);
+
     const body: PhotoVisionBody = {
       imageBase64,
       mimeType: 'image/jpeg',
@@ -382,24 +356,14 @@ export class ByokAiService {
       locationName,
       photoTakenLabel,
     };
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(`${serverBaseUrl.replace(/\/$/, '')}/v1/ai/analyze-photo`, {
-        method: http.RequestMethod.POST,
-        header: headers,
-        extraData: JSON.stringify(body),
-        connectTimeout: 8000,
-        readTimeout: 16000,
-      });
-      if (resp.responseCode !== 200) {
-        throw new Error(`PHOTO_VISION_FAILED_${resp.responseCode}`);
-      }
-      return JSON.parse(String(resp.result)) as PhotoVisionResponse;
-    } finally {
-      req.destroy();
-    }
+    const raw: string = await HttpClient.requestText({
+      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/ai/analyze-photo`,
+      method: http.RequestMethod.POST,
+      bodyJson: JSON.stringify(body),
+      errorPrefix: 'PHOTO_VISION_FAILED',
+      connectTimeout: 8000,
+      readTimeout: 16000,
+    });
+    return JSON.parse(raw) as PhotoVisionResponse;
   }
 }

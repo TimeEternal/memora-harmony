@@ -1,9 +1,12 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction, router } from '@kit.ArkUI';
+import { MemoryPhotoImage } from '../components/MemoryPhotoImage';
 import { MemoryCard } from '../model/MemoraModels';
-import { NativeKitsService, NavAppOption } from '../services/harmony/NativeKitsService';
+import { NavAppOption } from '../services/harmony/GeoNavigationHelper';
+import { NativeKitsService } from '../services/harmony/NativeKitsService';
 import { LocalMemoryRepository } from '../services/storage/LocalMemoryRepository';
 import { MemoraTheme } from '../theme/MemoraTheme';
+import { MemoryFormatters } from '../utils/MemoryFormatters';
 
 interface DetailRouteParams {
   memoryId?: string;
@@ -32,7 +35,8 @@ struct MemoryDetailPage {
   @State activeReminderLabel: string = '';
 
   aboutToAppear(): void {
-    const params: DetailRouteParams = (router.getParams() as DetailRouteParams) ?? {};
+    const rawParams: Object | undefined = router.getParams();
+    const params: DetailRouteParams = rawParams !== undefined ? (rawParams as DetailRouteParams) : {};
     const repo: LocalMemoryRepository = LocalMemoryRepository.getInstance();
     const targetId: string = params.memoryId ?? 'mem_yakiniku';
     const found: MemoryCard | undefined = repo.getMemoryById(targetId) ?? repo.getMemories()[0];
@@ -96,30 +100,6 @@ struct MemoryDetailPage {
     return getContext(this) as common.UIAbilityContext;
   }
 
-  private formatDistance(meters: number): string {
-    if (meters >= 1000) {
-      return `${(meters / 1000).toFixed(1)}km`;
-    }
-    return `${meters}m`;
-  }
-
-  private getLocationSourceLabel(): string {
-    if (this.card?.location?.isLandmark) {
-      return '景点 / 地标';
-    }
-    const src: string | undefined = this.card?.location?.source;
-    if (src === 'photo_exif') {
-      return '照片自带定位';
-    }
-    if (src === 'device_gps') {
-      return '拍摄时定位';
-    }
-    if (src === 'manual') {
-      return '手动标注';
-    }
-    return '智能关联';
-  }
-
   private openNavAppChooser(): void {
     this.mapAppOptions = NativeKitsService.getAvailableMapApps();
     this.showNavPickerSheet = true;
@@ -169,7 +149,11 @@ struct MemoryDetailPage {
     }
 
     if (label.includes('预约') || label.includes('拨号')) {
-      const phone: string = this.card.aiFields?.phoneNumber ?? '0571-87654321';
+      const phone: string = this.card.aiFields?.phoneNumber ?? '';
+      if (phone.trim().length === 0) {
+        promptAction.showToast({ message: '未识别到可拨打的预约电话' });
+        return;
+      }
       const ok: boolean = await NativeKitsService.makePhoneCall(phone);
       if (!ok) {
         await NativeKitsService.copyToClipboard(phone);
@@ -211,7 +195,7 @@ struct MemoryDetailPage {
   private setQuickReminder(label: string): void {
     this.activeReminderLabel = label;
     if (this.card !== undefined) {
-      this.card.urgencyBadge = label;
+      LocalMemoryRepository.getInstance().updateReminder(this.card.memoryId, label);
     }
     this.showReminderPicker = false;
     promptAction.showToast({ message: `已设定提醒：${label}` });
@@ -417,7 +401,8 @@ struct MemoryDetailPage {
           .onClick(() => {
             this.setQuickReminder(opt);
           })
-        }
+        },
+        (opt: string) => opt
       )
     }
     .width('100%')
@@ -441,30 +426,12 @@ struct MemoryDetailPage {
           Column() {
             // Full-bleed edge-to-edge Hero Zone
             Stack({ alignContent: Alignment.TopStart }) {
-              if (this.card.localImageUri.length > 0 && this.activeThreadTab === 'latest') {
-                Image(this.card.localImageUri)
-                  .width('100%')
-                  .height(330)
-                  .objectFit(ImageFit.Cover)
-              } else if (
-                this.card.remoteImageUrl !== undefined &&
-                this.card.remoteImageUrl.length > 0 &&
-                this.activeThreadTab === 'latest'
-              ) {
-                Image(this.card.remoteImageUrl)
-                  .width('100%')
-                  .height(330)
-                  .objectFit(ImageFit.Cover)
-              } else if (this.card.visualKind === 'photo_food' && this.activeThreadTab === 'latest') {
-                Image($r('app.media.sample_yakiniku'))
-                  .width('100%')
-                  .height(330)
-                  .objectFit(ImageFit.Cover)
-              } else if (this.card.visualKind === 'photo_desk' && this.activeThreadTab === 'latest') {
-                Image($r('app.media.sample_desk'))
-                  .width('100%')
-                  .height(330)
-                  .objectFit(ImageFit.Cover)
+              if (this.activeThreadTab === 'latest' && MemoryFormatters.hasCardPhoto(this.card)) {
+                MemoryPhotoImage({
+                  card: this.card,
+                  imgWidth: '100%',
+                  imgHeight: 330,
+                })
               } else {
                 Column({ space: 8 }) {
                   Text(this.activeThreadTab === 'previous' ? '旧通知 · 已作废' : this.card.heroHeadline)
@@ -587,10 +554,10 @@ struct MemoryDetailPage {
                     Text(`动机 · ${this.card.motivationTag}`)
                       .fontSize(11.5)
                       .fontWeight(FontWeight.Bold)
-                      .fontColor('#6D28D9')
+                      .fontColor(MemoraTheme.ACCENT_VIOLET)
                       .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                       .borderRadius(MemoraTheme.RADIUS_PILL)
-                      .backgroundColor('#EDE9FE')
+                      .backgroundColor(MemoraTheme.ACCENT_VIOLET_SOFT)
                   }
                   if (this.card.imageSourceLabel !== undefined && this.card.imageSourceLabel.length > 0) {
                     Text(this.card.imageSourceLabel)
@@ -632,7 +599,7 @@ struct MemoryDetailPage {
                       Text('关联位置')
                         .fontSize(14)
                         .fontColor(MemoraTheme.INK_MUTED)
-                      Text(this.getLocationSourceLabel())
+                      Text(MemoryFormatters.getLocationSourceLabel(this.card.location))
                         .fontSize(10.5)
                         .fontWeight(FontWeight.Medium)
                         .fontColor(
@@ -660,7 +627,7 @@ struct MemoryDetailPage {
                     Column({ space: 3 }) {
                       Text(
                         this.card.location.distanceMeters !== undefined
-                          ? `${this.card.location.locationName} · ${this.formatDistance(this.card.location.distanceMeters)}`
+                          ? `${this.card.location.locationName} · ${MemoryFormatters.formatDistance(this.card.location.distanceMeters)}`
                           : this.card.location.locationName
                       )
                         .fontSize(15)
@@ -909,7 +876,7 @@ struct MemoryDetailPage {
               Text('✦ 其他相关记忆')
                 .fontSize(11.5)
                 .fontWeight(FontWeight.Bold)
-                .fontColor('#6D28D9')
+                .fontColor(MemoraTheme.ACCENT_VIOLET)
               if (this.recallQueryText.length > 0) {
                 Text(`“${this.recallQueryText}”`)
                   .fontSize(11)
@@ -925,30 +892,13 @@ struct MemoryDetailPage {
               Row({ space: 8 }) {
                 ForEach(this.recallPeerCards, (peer: MemoryCard) => {
                   Row({ space: 8 }) {
-                    if (peer.localImageUri.length > 0) {
-                      Image(peer.localImageUri)
-                        .width(34)
-                        .height(34)
-                        .borderRadius(8)
-                        .objectFit(ImageFit.Cover)
-                    } else if (peer.remoteImageUrl !== undefined && peer.remoteImageUrl.length > 0) {
-                      Image(peer.remoteImageUrl)
-                        .width(34)
-                        .height(34)
-                        .borderRadius(8)
-                        .objectFit(ImageFit.Cover)
-                    } else if (peer.visualKind === 'photo_food') {
-                      Image($r('app.media.sample_yakiniku'))
-                        .width(34)
-                        .height(34)
-                        .borderRadius(8)
-                        .objectFit(ImageFit.Cover)
-                    } else if (peer.visualKind === 'photo_desk') {
-                      Image($r('app.media.sample_desk'))
-                        .width(34)
-                        .height(34)
-                        .borderRadius(8)
-                        .objectFit(ImageFit.Cover)
+                    if (MemoryFormatters.hasCardPhoto(peer)) {
+                      MemoryPhotoImage({
+                        card: peer,
+                        imgWidth: 34,
+                        imgHeight: 34,
+                        imgRadius: 8,
+                      })
                     } else {
                       Column() {
                         Text(peer.title.slice(0, 1))
@@ -994,6 +944,8 @@ struct MemoryDetailPage {
                       nextPeers.push(this.card);
                     }
                     this.card = peer;
+                    this.activeThreadTab = 'latest';
+                    this.showOcrEvidence = false;
                     this.geofenceEnabled = peer.location?.geofenceEnabled ?? false;
                     this.activeReminderLabel = peer.urgencyBadge ?? '尚未设置';
                     this.recallPeerCards = nextPeers;
@@ -1025,7 +977,9 @@ struct MemoryDetailPage {
             .backgroundColor(MemoraTheme.INK_PRIMARY)
             .borderRadius(MemoraTheme.RADIUS_PILL)
             .onClick(() => {
-              this.executeRealAction(this.card!.primaryActionLabel);
+              if (this.card !== undefined) {
+                this.executeRealAction(this.card.primaryActionLabel);
+              }
             })
             .bindSheet($$this.showNavPickerSheet, this.NavPickerSheetContent(), {
               detents: [SheetSize.MEDIUM, SheetSize.LARGE],

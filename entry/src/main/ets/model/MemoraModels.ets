@@ -125,16 +125,6 @@ export interface ContextRecommendation {
   matchedCount: number;
 }
 
-export interface VoiceParsePreview {
-  inferredLocation: string;
-  inferredDistrict: string;
-  inferredSpaceId: string;
-  inferredSpaceName: string;
-  inferredCategory: MemoryCategory;
-  inferredHint: string;
-  suggestedThreadTitle?: string;
-}
-
 export interface ByokConfig {
   baseUrl: string;
   model: string;

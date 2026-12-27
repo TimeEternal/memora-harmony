@@ -1,5 +1,6 @@
 import { http } from '@kit.NetworkKit';
 import { AppConfig } from '../../config/AppConfig';
+import { HttpClient } from '../network/HttpClient';
 import { SecureVaultService } from '../security/SecureVaultService';
 
 export interface AuthTokenBundle {
@@ -13,6 +14,19 @@ export interface AuthTokenBundle {
 export interface SmsSendResult {
   cooldownSeconds: number;
   devCode?: string;
+}
+
+interface HuaweiLoginBody {
+  authorizationCode: string;
+}
+
+interface SmsSendBody {
+  phone: string;
+}
+
+interface SmsVerifyBody {
+  phone: string;
+  code: string;
 }
 
 const VAULT_ACCESS_TOKEN = 'memora_access_token';
@@ -34,7 +48,7 @@ export class AuthService {
   private defaultSpaceId: string = '';
 
   private constructor(serverBaseUrl: string) {
-    this.serverBaseUrl = serverBaseUrl.replace(/\/$/, '');
+    this.serverBaseUrl = HttpClient.normalizeBaseUrl(serverBaseUrl);
   }
 
   static getInstance(): AuthService {
@@ -72,79 +86,68 @@ export class AuthService {
     await SecureVaultService.setSecret(VAULT_DEFAULT_SPACE, bundle.defaultSpaceId);
   }
 
-  async loginWithHuaweiAuthCode(authorizationCode: string): Promise<AuthTokenBundle> {
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(`${this.serverBaseUrl}/v1/auth/huawei`, {
-        method: http.RequestMethod.POST,
-        header: { 'Content-Type': 'application/json' },
-        extraData: JSON.stringify({ authorizationCode }),
-      });
-      if (resp.responseCode !== 200) {
-        throw new Error(`HUAWEI_LOGIN_FAILED_${resp.responseCode}`);
-      }
-      const data = JSON.parse(String(resp.result)) as Record<string, Object>;
-      const user = data['user'] as Record<string, string>;
-      const bundle: AuthTokenBundle = {
-        userId: user['userId'],
-        nickname: user['nickname'],
-        defaultSpaceId: String(data['defaultSpaceId'] ?? ''),
-        accessToken: String(data['accessToken'] ?? ''),
-        refreshToken: String(data['refreshToken'] ?? ''),
-      };
-      await this.persistSession(bundle);
-      return bundle;
-    } finally {
-      req.destroy();
+  private parseAuthBundle(rawResponse: string, errorCode: string): AuthTokenBundle {
+    const data: Record<string, Object> = HttpClient.parseJsonObject(rawResponse, errorCode);
+    const rawUser: Object | null | undefined = data['user'];
+    if (rawUser === undefined || rawUser === null || typeof rawUser !== 'object') {
+      throw new Error(errorCode);
     }
+    const user: Record<string, Object> = rawUser as Record<string, Object>;
+    const accessToken: string = String(data['accessToken'] ?? '');
+    if (accessToken.length === 0) {
+      throw new Error(errorCode);
+    }
+    return {
+      userId: String(user['userId'] ?? ''),
+      nickname: String(user['nickname'] ?? ''),
+      defaultSpaceId: String(data['defaultSpaceId'] ?? ''),
+      accessToken,
+      refreshToken: String(data['refreshToken'] ?? ''),
+    };
+  }
+
+  async loginWithHuaweiAuthCode(authorizationCode: string): Promise<AuthTokenBundle> {
+    const body: HuaweiLoginBody = { authorizationCode };
+    const raw: string = await HttpClient.requestText({
+      url: `${this.serverBaseUrl}/v1/auth/huawei`,
+      method: http.RequestMethod.POST,
+      bodyJson: JSON.stringify(body),
+      errorPrefix: 'HUAWEI_LOGIN_FAILED',
+    });
+    const bundle: AuthTokenBundle = this.parseAuthBundle(raw, 'HUAWEI_LOGIN_INVALID_RESPONSE');
+    await this.persistSession(bundle);
+    return bundle;
   }
 
   async sendSmsOtp(phoneE164: string): Promise<SmsSendResult> {
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(`${this.serverBaseUrl}/v1/auth/sms/send`, {
-        method: http.RequestMethod.POST,
-        header: { 'Content-Type': 'application/json' },
-        extraData: JSON.stringify({ phone: phoneE164 }),
-      });
-      if (resp.responseCode !== 200) {
-        throw new Error(`SMS_SEND_FAILED_${resp.responseCode}`);
-      }
-      const data = JSON.parse(String(resp.result)) as Record<string, Object>;
-      return {
-        cooldownSeconds: Number(data['cooldownSeconds'] ?? 60),
-        devCode: data['devCode'] !== undefined ? String(data['devCode']) : undefined,
-      };
-    } finally {
-      req.destroy();
-    }
+    const body: SmsSendBody = { phone: phoneE164 };
+    const raw: string = await HttpClient.requestText({
+      url: `${this.serverBaseUrl}/v1/auth/sms/send`,
+      method: http.RequestMethod.POST,
+      bodyJson: JSON.stringify(body),
+      errorPrefix: 'SMS_SEND_FAILED',
+    });
+    const data: Record<string, Object> = HttpClient.parseJsonObject(raw, 'SMS_SEND_INVALID_RESPONSE');
+    const rawCooldown: number = Number(data['cooldownSeconds'] ?? 60);
+    const cooldownSeconds: number = isNaN(rawCooldown) || rawCooldown <= 0 ? 60 : rawCooldown;
+    const devCodeRaw: Object | null | undefined = data['devCode'];
+    return {
+      cooldownSeconds,
+      devCode: devCodeRaw !== undefined && devCodeRaw !== null ? String(devCodeRaw) : undefined,
+    };
   }
 
   async verifySmsOtp(phoneE164: string, code: string): Promise<AuthTokenBundle> {
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(`${this.serverBaseUrl}/v1/auth/sms/verify`, {
-        method: http.RequestMethod.POST,
-        header: { 'Content-Type': 'application/json' },
-        extraData: JSON.stringify({ phone: phoneE164, code }),
-      });
-      if (resp.responseCode !== 200) {
-        throw new Error(`SMS_VERIFY_FAILED_${resp.responseCode}`);
-      }
-      const data = JSON.parse(String(resp.result)) as Record<string, Object>;
-      const user = data['user'] as Record<string, string>;
-      const bundle: AuthTokenBundle = {
-        userId: user['userId'],
-        nickname: user['nickname'],
-        defaultSpaceId: String(data['defaultSpaceId'] ?? ''),
-        accessToken: String(data['accessToken'] ?? ''),
-        refreshToken: String(data['refreshToken'] ?? ''),
-      };
-      await this.persistSession(bundle);
-      return bundle;
-    } finally {
-      req.destroy();
-    }
+    const body: SmsVerifyBody = { phone: phoneE164, code };
+    const raw: string = await HttpClient.requestText({
+      url: `${this.serverBaseUrl}/v1/auth/sms/verify`,
+      method: http.RequestMethod.POST,
+      bodyJson: JSON.stringify(body),
+      errorPrefix: 'SMS_VERIFY_FAILED',
+    });
+    const bundle: AuthTokenBundle = this.parseAuthBundle(raw, 'SMS_VERIFY_INVALID_RESPONSE');
+    await this.persistSession(bundle);
+    return bundle;
   }
 
   async signOutLocal(): Promise<void> {
@@ -157,20 +160,12 @@ export class AuthService {
   }
 
   async deleteAccount(): Promise<void> {
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(`${this.serverBaseUrl}/v1/account`, {
-        method: http.RequestMethod.DELETE,
-        header: {
-          'Authorization': `Bearer ${this.accessToken}`,
-        },
-      });
-      if (resp.responseCode !== 200) {
-        throw new Error(`ACCOUNT_DELETE_FAILED_${resp.responseCode}`);
-      }
-      await this.signOutLocal();
-    } finally {
-      req.destroy();
-    }
+    await HttpClient.requestText({
+      url: `${this.serverBaseUrl}/v1/account`,
+      method: http.RequestMethod.DELETE,
+      accessToken: this.accessToken,
+      errorPrefix: 'ACCOUNT_DELETE_FAILED',
+    });
+    await this.signOutLocal();
   }
 }

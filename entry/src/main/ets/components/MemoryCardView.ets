@@ -1,6 +1,8 @@
 import { MemoryCard } from '../model/MemoraModels';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import { MemoraTheme } from '../theme/MemoraTheme';
+import { MemoryFormatters } from '../utils/MemoryFormatters';
+import { MemoryPhotoImage } from './MemoryPhotoImage';
 
 /**
  * Reusable Xiaohongshu x Dewu 2-Column Masonry Card Component.
@@ -11,36 +13,15 @@ export struct MemoryCardView {
   @Prop card: MemoryCard;
   onCardClick: (card: MemoryCard) => void = () => {};
 
-  private formatDistance(meters: number): string {
-    if (meters >= 1000) {
-      return `${(meters / 1000).toFixed(1)}km`;
-    }
-    return `${meters}m`;
-  }
-
   build() {
     Column() {
       Stack({ alignContent: Alignment.TopStart }) {
-        if (this.card.localImageUri.length > 0) {
-          Image(this.card.localImageUri)
-            .width('100%')
-            .height(this.card.heroHeight)
-            .objectFit(ImageFit.Cover)
-        } else if (this.card.remoteImageUrl !== undefined && this.card.remoteImageUrl.length > 0) {
-          Image(this.card.remoteImageUrl)
-            .width('100%')
-            .height(this.card.heroHeight)
-            .objectFit(ImageFit.Cover)
-        } else if (this.card.visualKind === 'photo_food') {
-          Image($r('app.media.sample_yakiniku'))
-            .width('100%')
-            .height(this.card.heroHeight)
-            .objectFit(ImageFit.Cover)
-        } else if (this.card.visualKind === 'photo_desk') {
-          Image($r('app.media.sample_desk'))
-            .width('100%')
-            .height(this.card.heroHeight)
-            .objectFit(ImageFit.Cover)
+        if (MemoryFormatters.hasCardPhoto(this.card)) {
+          MemoryPhotoImage({
+            card: this.card,
+            imgWidth: '100%',
+            imgHeight: this.card.heroHeight,
+          })
         } else {
           Column({ space: 4 }) {
             Text(this.card.heroHeadline)
@@ -70,7 +51,7 @@ export struct MemoryCardView {
         if (this.card.location !== undefined) {
           Text(
             this.card.location.distanceMeters !== undefined
-              ? `${this.card.location.businessDistrict.replace('商圈', '')} ${this.formatDistance(this.card.location.distanceMeters)}`
+              ? `${this.card.location.businessDistrict.replace('商圈', '')} ${MemoryFormatters.formatDistance(this.card.location.distanceMeters)}`
               : this.card.location.businessDistrict.replace('商圈', '')
           )
             .fontSize(10)

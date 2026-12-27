@@ -47,24 +47,45 @@ export struct SpacesHubView {
     return out;
   }
 
+  private getSpaceCoverPhotoUri(spaceId: string): string {
+    const cover: MemoryCard | undefined = LocalMemoryRepository.getInstance().getSpaceCoverCard(spaceId);
+    if (cover === undefined) {
+      return '';
+    }
+    if (cover.localImageUri.length > 0) {
+      return cover.localImageUri;
+    }
+    if (cover.remoteImageUrl !== undefined && cover.remoteImageUrl.length > 0) {
+      return cover.remoteImageUrl;
+    }
+    return '';
+  }
+
+  private hasSpaceCoverImage(sp: SpaceItem): boolean {
+    return (
+      this.getSpaceCoverPhotoUri(sp.spaceId).length > 0 ||
+      sp.spaceId === 'space_dining' ||
+      sp.spaceId === 'space_home'
+    );
+  }
+
+  private resolveSpaceCoverImage(sp: SpaceItem): string | Resource {
+    const uri: string = this.getSpaceCoverPhotoUri(sp.spaceId);
+    if (uri.length > 0) {
+      return uri;
+    }
+    if (sp.spaceId === 'space_dining') {
+      return $r('app.media.sample_yakiniku');
+    }
+    return $r('app.media.sample_desk');
+  }
+
   @Builder
   private SpaceAlbumCard(sp: SpaceItem) {
     Column() {
       Stack({ alignContent: Alignment.TopStart }) {
-        if (
-          (LocalMemoryRepository.getInstance().getSpaceCoverCard(sp.spaceId)?.localImageUri ?? '').length > 0
-        ) {
-          Image(LocalMemoryRepository.getInstance().getSpaceCoverCard(sp.spaceId)!.localImageUri)
-            .width('100%')
-            .height(106)
-            .objectFit(ImageFit.Cover)
-        } else if (sp.spaceId === 'space_dining') {
-          Image($r('app.media.sample_yakiniku'))
-            .width('100%')
-            .height(106)
-            .objectFit(ImageFit.Cover)
-        } else if (sp.spaceId === 'space_home') {
-          Image($r('app.media.sample_desk'))
+        if (this.hasSpaceCoverImage(sp)) {
+          Image(this.resolveSpaceCoverImage(sp))
             .width('100%')
             .height(106)
             .objectFit(ImageFit.Cover)
@@ -487,12 +508,12 @@ export struct SpacesHubView {
                   Text('位')
                     .fontSize(13)
                     .fontWeight(FontWeight.Bold)
-                    .fontColor('#2563EB')
+                    .fontColor(MemoraTheme.ACCENT_BLUE)
                 }
                 .width(34)
                 .height(34)
                 .borderRadius(10)
-                .backgroundColor('#EFF6FF')
+                .backgroundColor(MemoraTheme.ACCENT_BLUE_SOFT)
                 .justifyContent(FlexAlign.Center)
                 .alignItems(HorizontalAlign.Center)
 
