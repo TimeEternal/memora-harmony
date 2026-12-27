@@ -1,8 +1,10 @@
 import { AppConfig } from '../config/AppConfig';
 import { MemoryCard } from '../model/MemoraModels';
-import { ScoredRecallCandidate, SmartSearchAnswer } from '../services/harmony/MemoryRecallEngine';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
+import { ScoredRecallCandidate, SmartSearchAnswer } from '../services/harmony/MemoryRecallEngine';
 import { MemoraTheme } from '../theme/MemoraTheme';
+import { MemoryFormatters } from '../utils/MemoryFormatters';
+import { MemoryPhotoImage } from './MemoryPhotoImage';
 
 /**
  * Ranked AI Recall Modal Sheet (Top-1 Large Hero Card + Score-Ranked Compact Cards + 1-Tap Save Switch).
@@ -23,10 +25,10 @@ export struct RankedRecallModal {
               Text('✦ AI 动机召回')
                 .fontSize(11.5)
                 .fontWeight(FontWeight.Bold)
-                .fontColor('#6D28D9')
+                .fontColor(MemoraTheme.ACCENT_VIOLET)
                 .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                 .borderRadius(MemoraTheme.RADIUS_PILL)
-                .backgroundColor('#EDE9FE')
+                .backgroundColor(MemoraTheme.ACCENT_VIOLET_SOFT)
               Text(`“${this.recallQueryText}”`)
                 .fontSize(12)
                 .fontColor(MemoraTheme.INK_MUTED)
@@ -63,29 +65,12 @@ export struct RankedRecallModal {
           // #1 Top-Scored Large Hero Card
           Column() {
             Stack({ alignContent: Alignment.TopStart }) {
-              if (this.recallResult.candidates[0].card.localImageUri.length > 0) {
-                Image(this.recallResult.candidates[0].card.localImageUri)
-                  .width('100%')
-                  .height(190)
-                  .objectFit(ImageFit.Cover)
-              } else if (
-                this.recallResult.candidates[0].card.remoteImageUrl !== undefined &&
-                this.recallResult.candidates[0].card.remoteImageUrl.length > 0
-              ) {
-                Image(this.recallResult.candidates[0].card.remoteImageUrl)
-                  .width('100%')
-                  .height(190)
-                  .objectFit(ImageFit.Cover)
-              } else if (this.recallResult.candidates[0].card.visualKind === 'photo_food') {
-                Image($r('app.media.sample_yakiniku'))
-                  .width('100%')
-                  .height(190)
-                  .objectFit(ImageFit.Cover)
-              } else if (this.recallResult.candidates[0].card.visualKind === 'photo_desk') {
-                Image($r('app.media.sample_desk'))
-                  .width('100%')
-                  .height(190)
-                  .objectFit(ImageFit.Cover)
+              if (MemoryFormatters.hasCardPhoto(this.recallResult.candidates[0].card)) {
+                MemoryPhotoImage({
+                  card: this.recallResult.candidates[0].card,
+                  imgWidth: '100%',
+                  imgHeight: 190,
+                })
               } else {
                 Column({ space: 6 }) {
                   Text(this.recallResult.candidates[0].card.heroHeadline)
@@ -137,9 +122,12 @@ export struct RankedRecallModal {
           .border({ width: 1, color: MemoraTheme.BORDER_STRONG })
           .clip(true)
           .onClick(() => {
+            if (this.recallResult === null || this.recallResult.candidates.length === 0) {
+              return;
+            }
             HapticFeedback.lightTap();
-            const top: MemoryCard = this.recallResult!.candidates[0].card;
-            const peers: string[] = this.recallResult!.candidates
+            const top: MemoryCard = this.recallResult.candidates[0].card;
+            const peers: string[] = this.recallResult.candidates
               .slice(1, 5)
               .map((c: ScoredRecallCandidate) => c.card.memoryId);
             this.onSelectCard(top, peers);
@@ -156,30 +144,13 @@ export struct RankedRecallModal {
 
               ForEach(this.recallResult.candidates.slice(1), (cand: ScoredRecallCandidate) => {
                 Row({ space: 12 }) {
-                  if (cand.card.localImageUri.length > 0) {
-                    Image(cand.card.localImageUri)
-                      .width(50)
-                      .height(50)
-                      .borderRadius(10)
-                      .objectFit(ImageFit.Cover)
-                  } else if (cand.card.remoteImageUrl !== undefined && cand.card.remoteImageUrl.length > 0) {
-                    Image(cand.card.remoteImageUrl)
-                      .width(50)
-                      .height(50)
-                      .borderRadius(10)
-                      .objectFit(ImageFit.Cover)
-                  } else if (cand.card.visualKind === 'photo_food') {
-                    Image($r('app.media.sample_yakiniku'))
-                      .width(50)
-                      .height(50)
-                      .borderRadius(10)
-                      .objectFit(ImageFit.Cover)
-                  } else if (cand.card.visualKind === 'photo_desk') {
-                    Image($r('app.media.sample_desk'))
-                      .width(50)
-                      .height(50)
-                      .borderRadius(10)
-                      .objectFit(ImageFit.Cover)
+                  if (MemoryFormatters.hasCardPhoto(cand.card)) {
+                    MemoryPhotoImage({
+                      card: cand.card,
+                      imgWidth: 50,
+                      imgHeight: 50,
+                      imgRadius: 10,
+                    })
                   } else {
                     Column() {
                       Text(cand.card.title.slice(0, 2))
@@ -224,8 +195,11 @@ export struct RankedRecallModal {
                 .borderRadius(14)
                 .backgroundColor(MemoraTheme.BG_CANVAS)
                 .onClick(() => {
+                  if (this.recallResult === null) {
+                    return;
+                  }
                   HapticFeedback.lightTap();
-                  const peers: string[] = this.recallResult!.candidates
+                  const peers: string[] = this.recallResult.candidates
                     .filter((item: ScoredRecallCandidate) => item.card.memoryId !== cand.card.memoryId)
                     .slice(0, 4)
                     .map((item: ScoredRecallCandidate) => item.card.memoryId);

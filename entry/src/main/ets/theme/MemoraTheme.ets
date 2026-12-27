@@ -27,6 +27,10 @@ export class MemoraTheme {
   static readonly ACCENT_MINT_SOFT: string = '#E8F8F6';
   static readonly ACCENT_AMBER: string = '#D97706';
   static readonly ACCENT_AMBER_SOFT: string = '#FEF3C7';
+  static readonly ACCENT_VIOLET: string = '#6D28D9';
+  static readonly ACCENT_VIOLET_SOFT: string = '#EDE9FE';
+  static readonly ACCENT_BLUE: string = '#2563EB';
+  static readonly ACCENT_BLUE_SOFT: string = '#EFF6FF';
 
   // Radii
   static readonly RADIUS_CARD: number = 14;

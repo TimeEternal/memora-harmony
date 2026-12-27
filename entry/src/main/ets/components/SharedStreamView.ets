@@ -1,6 +1,8 @@
 import { MemoryCard, SpaceItem } from '../model/MemoraModels';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import { MemoraTheme } from '../theme/MemoraTheme';
+import { MemoryFormatters } from '../utils/MemoryFormatters';
+import { MemoryPhotoImage } from './MemoryPhotoImage';
 
 /**
  * Tab 2: 「共享」— Collaborative Spaces Activity Stream.
@@ -27,30 +29,13 @@ export struct SharedStreamView {
 
   @Builder
   private SharedCardHero(card: MemoryCard) {
-    if (card.localImageUri.length > 0) {
-      Image(card.localImageUri)
-        .width('100%')
-        .height(168)
-        .borderRadius(12)
-        .objectFit(ImageFit.Cover)
-    } else if (card.remoteImageUrl !== undefined && card.remoteImageUrl.length > 0) {
-      Image(card.remoteImageUrl)
-        .width('100%')
-        .height(168)
-        .borderRadius(12)
-        .objectFit(ImageFit.Cover)
-    } else if (card.visualKind === 'photo_food') {
-      Image($r('app.media.sample_yakiniku'))
-        .width('100%')
-        .height(168)
-        .borderRadius(12)
-        .objectFit(ImageFit.Cover)
-    } else if (card.visualKind === 'photo_desk') {
-      Image($r('app.media.sample_desk'))
-        .width('100%')
-        .height(168)
-        .borderRadius(12)
-        .objectFit(ImageFit.Cover)
+    if (MemoryFormatters.hasCardPhoto(card)) {
+      MemoryPhotoImage({
+        card,
+        imgWidth: '100%',
+        imgHeight: 168,
+        imgRadius: 12,
+      })
     } else {
       Column({ space: 4 }) {
         Text(card.heroHeadline)
@@ -248,10 +233,10 @@ export struct SharedStreamView {
                   if (card.motivationTag !== undefined && card.motivationTag.length > 0) {
                     Text(card.motivationTag)
                       .fontSize(11)
-                      .fontColor('#6D28D9')
+                      .fontColor(MemoraTheme.ACCENT_VIOLET)
                       .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                       .borderRadius(MemoraTheme.RADIUS_PILL)
-                      .backgroundColor('#EDE9FE')
+                      .backgroundColor(MemoraTheme.ACCENT_VIOLET_SOFT)
                   }
                 }
                 .width('100%')

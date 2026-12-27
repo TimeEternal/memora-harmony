@@ -1,6 +1,8 @@
 import { MemoryCard } from '../model/MemoraModels';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import { MemoraTheme } from '../theme/MemoraTheme';
+import { MemoryFormatters } from '../utils/MemoryFormatters';
+import { MemoryPhotoImage } from './MemoryPhotoImage';
 
 /**
  * Tab 0: 「此刻」— Proactive Context Radar View ("用户肚子里的蛔虫").
@@ -32,42 +34,15 @@ export struct NowRadarView {
     return '傍晚好 · 适合安排晚饭打卡与顺路取件';
   }
 
-  private formatDistance(meters?: number): string {
-    if (meters === undefined) {
-      return '已开围栏';
-    }
-    if (meters >= 1000) {
-      return `${(meters / 1000).toFixed(1)}km`;
-    }
-    return `${meters}m`;
-  }
-
   @Builder
   private CardThumbnail(card: MemoryCard) {
-    if (card.localImageUri.length > 0) {
-      Image(card.localImageUri)
-        .width(56)
-        .height(56)
-        .borderRadius(12)
-        .objectFit(ImageFit.Cover)
-    } else if (card.remoteImageUrl !== undefined && card.remoteImageUrl.length > 0) {
-      Image(card.remoteImageUrl)
-        .width(56)
-        .height(56)
-        .borderRadius(12)
-        .objectFit(ImageFit.Cover)
-    } else if (card.visualKind === 'photo_food') {
-      Image($r('app.media.sample_yakiniku'))
-        .width(56)
-        .height(56)
-        .borderRadius(12)
-        .objectFit(ImageFit.Cover)
-    } else if (card.visualKind === 'photo_desk') {
-      Image($r('app.media.sample_desk'))
-        .width(56)
-        .height(56)
-        .borderRadius(12)
-        .objectFit(ImageFit.Cover)
+    if (MemoryFormatters.hasCardPhoto(card)) {
+      MemoryPhotoImage({
+        card,
+        imgWidth: 56,
+        imgHeight: 56,
+        imgRadius: 12,
+      })
     } else {
       Column() {
         Text(card.heroHeadline.slice(0, 4))
@@ -287,7 +262,7 @@ export struct NowRadarView {
             ForEach(this.nearbyMemories, (card: MemoryCard) => {
               this.ActionableCardRow(
                 card,
-                this.formatDistance(card.location?.distanceMeters),
+                MemoryFormatters.formatDistance(card.location?.distanceMeters, '已开围栏'),
                 false
               )
             }, (card: MemoryCard) => `now_near_${card.memoryId}_${card.syncVersion}`)
