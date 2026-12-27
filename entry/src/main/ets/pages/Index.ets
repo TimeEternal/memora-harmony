@@ -33,9 +33,11 @@ import { AuthService, SmsSendResult } from '../services/auth/AuthService';
 import {
   AiCaptureDraft,
   ContextEngineService,
+} from '../services/harmony/ContextEngineService';
+import {
   ScoredRecallCandidate,
   SmartSearchAnswer,
-} from '../services/harmony/ContextEngineService';
+} from '../services/harmony/MemoryRecallEngine';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import {
   ForwardGeocodedPlace,

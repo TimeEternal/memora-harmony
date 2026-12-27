@@ -313,13 +313,39 @@ export class LocalMemoryRepository {
     return this.getActiveMemories().filter((m: MemoryCard) => m.spaceId === spaceId).length;
   }
 
+  private touchSpaceVersion(spaceId: string): void {
+    const sp: SpaceItem | undefined = this.spaces.find((s: SpaceItem) => s.spaceId === spaceId);
+    if (sp !== undefined) {
+      sp.syncVersion = Date.now();
+    }
+  }
+
+  private linkBidirectional(cardA: MemoryCard, cardB: MemoryCard): void {
+    if (cardA.memoryId === cardB.memoryId) {
+      return;
+    }
+    if (cardA.relatedMemoryIds === undefined) {
+      cardA.relatedMemoryIds = [cardB.memoryId];
+    } else if (!cardA.relatedMemoryIds.includes(cardB.memoryId)) {
+      cardA.relatedMemoryIds.unshift(cardB.memoryId);
+    }
+    if (cardB.relatedMemoryIds === undefined) {
+      cardB.relatedMemoryIds = [cardA.memoryId];
+    } else if (!cardB.relatedMemoryIds.includes(cardA.memoryId)) {
+      cardB.relatedMemoryIds.unshift(cardA.memoryId);
+    }
+  }
+
   getSpaceCoverCard(spaceId: string): MemoryCard | undefined {
     const list: MemoryCard[] = this.getActiveMemories().filter(
       (m: MemoryCard) => m.spaceId === spaceId
     );
     const withPhoto: MemoryCard | undefined = list.find(
       (m: MemoryCard) =>
-        m.localImageUri.length > 0 || m.visualKind === 'photo_food' || m.visualKind === 'photo_desk'
+        m.localImageUri.length > 0 ||
+        (m.remoteImageUrl !== undefined && m.remoteImageUrl.length > 0) ||
+        m.visualKind === 'photo_food' ||
+        m.visualKind === 'photo_desk'
     );
     return withPhoto ?? list[0];
   }
@@ -634,6 +660,7 @@ export class LocalMemoryRepository {
       updatedAtLabel: capturedTimeLabel ?? '刚刚',
     };
     this.memories.unshift(newCard);
+    this.touchSpaceVersion(targetSpaceId);
     return newCard;
   }
 
@@ -644,7 +671,7 @@ export class LocalMemoryRepository {
     resolvedLocation?: LocationContext
   ): boolean {
     const target: MemoryCard | undefined = this.getMemoryById(memoryId);
-    if (target === undefined) {
+    if (target === undefined || target.lifecycle === 'deleted') {
       return false;
     }
     if (draft.suggestedTitle.length > 0) {
@@ -682,15 +709,13 @@ export class LocalMemoryRepository {
         geofenceEnabled: true,
       };
       target.heroSubline = draft.inferredLocationName;
+    } else if (target.heroSubline === 'AI 正在匹配配图…') {
+      target.heroSubline = draft.scenarioLabel.length > 0 ? draft.scenarioLabel : target.spaceName;
     }
     if (draft.matchedRecentMemoryId !== undefined && draft.matchedRecentMemoryId.length > 0) {
       const matched: MemoryCard | undefined = this.getMemoryById(draft.matchedRecentMemoryId);
-      if (matched !== undefined && matched.memoryId !== target.memoryId) {
-        if (target.relatedMemoryIds === undefined) {
-          target.relatedMemoryIds = [matched.memoryId];
-        } else if (!target.relatedMemoryIds.includes(matched.memoryId)) {
-          target.relatedMemoryIds.unshift(matched.memoryId);
-        }
+      if (matched !== undefined && matched.lifecycle !== 'deleted' && matched.memoryId !== target.memoryId) {
+        this.linkBidirectional(target, matched);
         if (target.localImageUri.length === 0 && target.remoteImageUrl === undefined) {
           if (matched.localImageUri.length > 0) {
             target.localImageUri = matched.localImageUri;
@@ -705,7 +730,27 @@ export class LocalMemoryRepository {
       }
     }
     target.syncVersion = Date.now();
+    this.touchSpaceVersion(target.spaceId);
     return true;
+  }
+
+  clearPendingEnrichmentSubline(memoryId: string): void {
+    const target: MemoryCard | undefined = this.getMemoryById(memoryId);
+    if (target === undefined || target.lifecycle === 'deleted') {
+      return;
+    }
+    if (target.heroSubline === 'AI 正在匹配配图…') {
+      target.heroSubline = target.location !== undefined ? target.location.locationName : target.spaceName;
+      target.syncVersion = Date.now();
+    }
+  }
+
+  updateReminder(memoryId: string, label: string): void {
+    const target: MemoryCard | undefined = this.getMemoryById(memoryId);
+    if (target !== undefined && target.lifecycle !== 'deleted') {
+      target.urgencyBadge = label;
+      target.syncVersion = Date.now();
+    }
   }
 
   toggleGeofence(memoryId: string): boolean {
@@ -714,6 +759,7 @@ export class LocalMemoryRepository {
       return false;
     }
     target.location.geofenceEnabled = !target.location.geofenceEnabled;
+    target.syncVersion = Date.now();
     return target.location.geofenceEnabled;
   }
 
@@ -721,6 +767,8 @@ export class LocalMemoryRepository {
     const target: MemoryCard | undefined = this.getMemoryById(memoryId);
     if (target !== undefined) {
       target.lifecycle = 'archived';
+      target.syncVersion = Date.now();
+      this.touchSpaceVersion(target.spaceId);
     }
   }
 
@@ -728,6 +776,8 @@ export class LocalMemoryRepository {
     const target: MemoryCard | undefined = this.getMemoryById(memoryId);
     if (target !== undefined) {
       target.lifecycle = 'deleted';
+      target.syncVersion = Date.now();
+      this.touchSpaceVersion(target.spaceId);
     }
   }
 }

@@ -1,6 +1,6 @@
 import { AppConfig } from '../config/AppConfig';
 import { MemoryCard } from '../model/MemoraModels';
-import { ScoredRecallCandidate, SmartSearchAnswer } from '../services/harmony/ContextEngineService';
+import { ScoredRecallCandidate, SmartSearchAnswer } from '../services/harmony/MemoryRecallEngine';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import { MemoraTheme } from '../theme/MemoraTheme';
 
