@@ -18,17 +18,57 @@ import shutil
 import sys
 import tarfile
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_PROFILE = ROOT / "build-profile.json5"
 SIGN_DIR = Path("/tmp/ohos-signing")
 
+_JSON5_COMMENT_OR_STRING_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*.*?\*/',
+    flags=re.DOTALL,
+)
+_JSON5_COMMA_OR_STRING_RE = re.compile(
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|,(\s*[}\]])',
+)
+
 
 def _strip_json5_trailing_commas(text: str) -> str:
-    text = re.sub(r"//[^\n]*", "", text)
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    text = re.sub(r",(\s*[}\]])", r"\1", text)
-    return text
+    """Strip JSON5 line/block comments and trailing commas while preserving string literals."""
+    no_comments = _JSON5_COMMENT_OR_STRING_RE.sub(
+        lambda m: "" if m.group(0).startswith(("//", "/*")) else m.group(0),
+        text,
+    )
+    return _JSON5_COMMA_OR_STRING_RE.sub(
+        lambda m: m.group(1) if m.group(1) is not None else m.group(0),
+        no_comments,
+    )
+
+
+def _escape_ets_single_quoted(value: str) -> str:
+    """Escape a string value for safe emission inside a single-quoted ArkTS literal."""
+    cleaned = value.replace("\r", "").replace("\n", "")
+    return cleaned.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def _safe_extract_tar(tf: tarfile.TarFile, dest_dir: Path) -> None:
+    """Safely extract a tar archive into dest_dir, blocking path traversal and unsafe links."""
+    dest_resolved = dest_dir.resolve()
+    for member in tf.getmembers():
+        if member.isdev() or member.isfifo():
+            raise RuntimeError(f"Refusing to extract special tar entry: {member.name}")
+        member_path = (dest_resolved / member.name).resolve()
+        if member_path != dest_resolved and dest_resolved not in member_path.parents:
+            raise RuntimeError(f"Tar entry escapes target directory: {member.name}")
+        if member.issym() or member.islnk():
+            link_target = (member_path.parent / member.linkname).resolve()
+            if link_target != dest_resolved and dest_resolved not in link_target.parents:
+                raise RuntimeError(f"Tar link escapes target directory: {member.name} -> {member.linkname}")
+
+    if hasattr(tarfile, "data_filter"):
+        tf.extractall(dest_dir, filter="data")
+    else:
+        tf.extractall(dest_dir)
 
 
 def _detect_installed_sdk_version() -> tuple[str | None, int | None]:
@@ -51,29 +91,31 @@ def _detect_installed_sdk_version() -> tuple[str | None, int | None]:
                 api_int = int(api) if api is not None and str(api).isdigit() else None
                 if ver:
                     return ver, api_int
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                print(f"[ci_setup_ohos_signing] Warning: failed to parse {pkg}: {exc}", file=sys.stderr)
     return None, None
 
 
-def _align_sdk_versions(bp: dict) -> None:
+def _align_sdk_versions(bp: dict[str, Any]) -> None:
     ver, api_int = _detect_installed_sdk_version()
     if not ver:
         print("[ci_setup_ohos_signing] Could not detect SDK version; keeping build-profile.json5 defaults.")
         return
 
-    major = int(ver.split(".")[0]) if ver.split(".")[0].isdigit() else 0
+    parts = ver.split(".")
+    major = int(parts[0]) if parts[0].isdigit() else 0
     if major >= 26:
-        parts = ver.split(".")
         target_str = ".".join(parts[:3]) if len(parts) >= 3 else ver
     elif api_int is not None:
-        parts = ver.split(".")
         short_ver = ".".join(parts[:3]) if len(parts) >= 3 else ver
         target_str = f"{short_ver}({api_int})"
     else:
         target_str = ver
 
-    print(f"[ci_setup_ohos_signing] Detected CI HarmonyOS SDK version={ver}, apiVersion={api_int} -> targetSdkVersion={target_str}")
+    print(
+        f"[ci_setup_ohos_signing] Detected CI HarmonyOS SDK version={ver}, "
+        f"apiVersion={api_int} -> targetSdkVersion={target_str}"
+    )
     products = bp.get("app", {}).get("products")
     if isinstance(products, list):
         for prod in products:
@@ -96,7 +138,7 @@ def main() -> int:
         SIGN_DIR.mkdir(parents=True, exist_ok=True)
         raw_tar = base64.b64decode(bundle_b64)
         with tarfile.open(fileobj=io.BytesIO(raw_tar), mode="r:gz") as tf:
-            tf.extractall(SIGN_DIR)
+            _safe_extract_tar(tf, SIGN_DIR)
 
         cfg_src = SIGN_DIR / "sign-config.json5"
         if not cfg_src.exists():
@@ -110,7 +152,10 @@ def main() -> int:
         configs = sign_obj.get("signingConfigs")
         if isinstance(configs, list) and configs:
             bp.setdefault("app", {})["signingConfigs"] = configs
-            print(f"[ci_setup_ohos_signing] Injected {len(configs)} signingConfig(s) into build-profile.json5 and .sign/.")
+            print(
+                f"[ci_setup_ohos_signing] Injected {len(configs)} signingConfig(s) "
+                "into build-profile.json5 and .sign/."
+            )
     else:
         print("[ci_setup_ohos_signing] OHOS_SIGNING_BUNDLE_B64 not set; building unsigned artifact.")
 
@@ -120,8 +165,8 @@ def main() -> int:
     server_url = (os.environ.get("MEMORA_SERVER_BASE_URL") or "https://your-memora-api.example.com").strip().rstrip("/")
     aws_region = (os.environ.get("MEMORA_AWS_REGION") or "us-east-1").strip()
     local_env_path = ROOT / "entry" / "src" / "main" / "ets" / "config" / "LocalEnv.ets"
-    escaped_url = server_url.replace("'", "\\'")
-    escaped_region = aws_region.replace("'", "\\'")
+    escaped_url = _escape_ets_single_quoted(server_url)
+    escaped_region = _escape_ets_single_quoted(aws_region)
     local_env_path.write_text(
         "// Auto-generated in CI from GitHub Actions Secrets (gitignored).\n"
         f"export const LOCAL_SERVER_BASE_URL: string = '{escaped_url}';\n"
