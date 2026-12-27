@@ -1,7 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { promptAction, router } from '@kit.ArkUI';
 import { MemoryCard } from '../model/MemoraModels';
-import { NativeKitsService, NavAppOption } from '../services/harmony/NativeKitsService';
+import { NavAppOption } from '../services/harmony/GeoNavigationHelper';
+import { NativeKitsService } from '../services/harmony/NativeKitsService';
 import { LocalMemoryRepository } from '../services/storage/LocalMemoryRepository';
 import { MemoraTheme } from '../theme/MemoraTheme';
 

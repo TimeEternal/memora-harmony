@@ -40,8 +40,10 @@ import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import {
   ForwardGeocodedPlace,
   GpsSnapshot,
-  NativeKitsService,
   PhotoExifLocation,
+} from '../services/harmony/GeoNavigationHelper';
+import {
+  NativeKitsService,
   PickedPhotoResult,
 } from '../services/harmony/NativeKitsService';
 import { SecureVaultService } from '../services/security/SecureVaultService';
