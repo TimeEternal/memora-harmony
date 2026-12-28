@@ -1,9 +1,18 @@
 import { MemoryCard } from '../../model/MemoraModels';
+import {
+  ExcerptResult,
+  ParsedSearchQuery,
+  PinyinMatchResult,
+  TextSearchToolkit,
+} from './TextSearchToolkit';
 
 export interface ScoredRecallCandidate {
   card: MemoryCard;
   score: number;
   matchPercent: number;
+  matchSource: string;
+  matchedExcerpt: string;
+  isSemantic?: boolean;
 }
 
 export interface SmartSearchAnswer {
@@ -12,11 +21,17 @@ export interface SmartSearchAnswer {
   matchedCards: MemoryCard[];
   candidates: ScoredRecallCandidate[];
   isHighConfidence: boolean;
+  activeFilters: string[];
 }
 
 interface ScoredCard {
   card: MemoryCard;
   score: number;
+  tier: number;
+  archivedPenalty: number;
+  frecency: number;
+  matchSource: string;
+  matchedExcerpt: string;
 }
 
 const EXPLICIT_SAVE_VERBS: string[] = [
@@ -48,8 +63,8 @@ const DEADLINE_KEYWORDS: string[] = ['到期', '快过', '截止', '预约', '�
 const PARKING_KEYWORDS: string[] = ['车停', '车位', '停车', '找车'];
 
 const STOP_WORDS: string[] = [
-  '上个月', '去年', '之前', '最近', '朋友', '推荐', '那家', '什么', '叫什么', '有哪些',
-  '多少钱', '多少', '在哪', '哪里', '时候', '事情', '我的', '我', '的', '了', '吗', '呢', '？', '?', '，', '。',
+  '朋友', '推荐', '那家', '什么', '叫什么', '有哪些', '多少钱', '多少', '在哪', '哪里',
+  '时候', '事情', '之前', '我的', '我', '的', '了', '吗', '呢', '？', '?', '，', '。',
 ];
 
 const SYNONYM_MAP: Record<string, string[]> = {
@@ -68,7 +83,10 @@ const PICKUP_CODE_REGEX: RegExp = /\b\d{1,3}-\d{1,3}-\d{2,5}\b/;
 const PARKING_SLOT_REGEX: RegExp = /[bf负][1-4层]?\s*[-—·]?\s*[a-z区]?\s*\d{2,4}/i;
 
 /**
- * Natural-language voice intent classifier (SAVE vs ASK) and semantic recall ranker.
+ * Natural-language voice intent classifier (SAVE vs ASK) and hybrid recall ranker.
+ * Supports OCR-space-tolerant folding, structured inline/NL query filters,
+ * clean-room Pinyin matching, archived demotion, Frecency ordering, and
+ * two-stage stable merging with cloud semantic candidates.
  */
 export class MemoryRecallEngine {
   private static containsAny(text: string, keywords: string[]): boolean {
@@ -86,30 +104,67 @@ export class MemoryRecallEngine {
     scoreStep: number,
     basePct: number,
     pctStep: number,
-    minPct: number
+    minPct: number,
+    matchSource: string,
+    query: string
   ): ScoredRecallCandidate[] {
     const result: ScoredRecallCandidate[] = [];
     for (let i: number = 0; i < cards.length; i++) {
+      const card: MemoryCard = cards[i];
+      const previewSource: string = card.userNote.length > 0 ? card.userNote : card.ocrText;
+      const excerptRes: ExcerptResult = TextSearchToolkit.buildHighlightedExcerpt(previewSource, query, 56);
       const item: ScoredRecallCandidate = {
-        card: cards[i],
+        card,
         score: baseScore - i * scoreStep,
         matchPercent: Math.max(minPct, basePct - i * pctStep),
+        matchSource,
+        matchedExcerpt: excerptRes.excerpt,
       };
       result.push(item);
     }
     return result;
   }
 
+  private static filterByParsedQuery(
+    allMemories: MemoryCard[],
+    parsed: ParsedSearchQuery,
+    nowMs: number
+  ): MemoryCard[] {
+    const result: MemoryCard[] = [];
+    const spaceHintFold: string = parsed.spaceHint.length > 0
+      ? TextSearchToolkit.foldTextWithOffsets(parsed.spaceHint).folded
+      : '';
+
+    for (let i: number = 0; i < allMemories.length; i++) {
+      const m: MemoryCard = allMemories[i];
+      if (m.lifecycle === 'deleted') {
+        continue;
+      }
+      if (m.lifecycle === 'archived' && !parsed.includeArchived) {
+        continue;
+      }
+      if (parsed.category !== '' && m.category !== parsed.category) {
+        continue;
+      }
+      if (parsed.privacyFilter !== '' && m.privacy !== parsed.privacyFilter) {
+        continue;
+      }
+      if (spaceHintFold.length > 0) {
+        const spFold: string = TextSearchToolkit.foldTextWithOffsets(m.spaceName).folded;
+        if (!spFold.includes(spaceHintFold)) {
+          continue;
+        }
+      }
+      if (!TextSearchToolkit.matchesTimeWindow(m, parsed.afterMs, parsed.beforeMs, nowMs)) {
+        continue;
+      }
+      result.push(m);
+    }
+    return result;
+  }
+
   /**
    * High-precision classifier distinguishing SAVE ("存记忆") vs ASK ("取/问记忆").
-   *
-   * Priority order:
-   * 1. Explicit SAVE imperatives ("帮我记", "记住", "存一下", "提醒我", "别忘了") -> 'save'
-   * 2. Explicit ASK imperatives ("帮我找", "查一下", "搜一下", "看看我存的") -> 'ask'
-   * 3. Explicit question structures -> 'ask'
-   * 4. Past-recall phrases without concrete new facts -> 'ask'
-   * 5. Bare recall terms -> 'ask'
-   * 6. Default -> 'save'
    */
   static classifyVoiceIntent(sentence: string): 'ask' | 'save' {
     const q: string = sentence.trim().toLowerCase();
@@ -144,21 +199,117 @@ export class MemoryRecallEngine {
   }
 
   /**
-   * Natural-language smart recall search across active memories with intent shortcuts,
-   * Chinese bigram expansion, and domain synonyms.
+   * Two-stage stable merge: never reorders already displayed lexical candidates;
+   * appends deduplicated semantic candidates afterwards.
    */
-  static smartSearchMemories(query: string, allMemories: MemoryCard[]): SmartSearchAnswer | null {
-    const q: string = query.trim();
-    if (q.length === 0) {
+  static mergeRecallCandidates(
+    lexical: ScoredRecallCandidate[],
+    semantic: ScoredRecallCandidate[],
+    maxExtra: number = 8
+  ): ScoredRecallCandidate[] {
+    if (semantic.length === 0 || maxExtra <= 0) {
+      return lexical.slice();
+    }
+    const seen: Set<string> = new Set<string>();
+    for (let i: number = 0; i < lexical.length; i++) {
+      seen.add(lexical[i].card.memoryId);
+    }
+    const merged: ScoredRecallCandidate[] = lexical.slice();
+    let added: number = 0;
+    for (let i: number = 0; i < semantic.length; i++) {
+      const cand: ScoredRecallCandidate = semantic[i];
+      if (seen.has(cand.card.memoryId)) {
+        continue;
+      }
+      seen.add(cand.card.memoryId);
+      const copy: ScoredRecallCandidate = {
+        card: cand.card,
+        score: cand.score,
+        matchPercent: cand.matchPercent,
+        matchSource: cand.matchSource,
+        matchedExcerpt: cand.matchedExcerpt,
+        isSemantic: true,
+      };
+      merged.push(copy);
+      added += 1;
+      if (added >= maxExtra) {
+        break;
+      }
+    }
+    return merged;
+  }
+
+  /**
+   * Natural-language smart recall search across memories with:
+   * - Inline & NL filter parsing (time window, category, space, archive, privacy)
+   * - Conflict detection short-circuit
+   * - OCR-space-tolerant folding + Chinese bigrams + domain synonyms + Pinyin
+   * - Stratified stable ranking (active > archived, title/note > location/tags > OCR > Pinyin,
+   *   then within-tier Frecency tie-break)
+   */
+  static smartSearchMemories(
+    query: string,
+    allMemories: MemoryCard[],
+    frecencyMap?: Map<string, number>
+  ): SmartSearchAnswer | null {
+    const rawTrimmed: string = query.trim();
+    if (rawTrimmed.length === 0) {
       return null;
     }
 
-    const active: MemoryCard[] = allMemories.filter((m: MemoryCard) => m.lifecycle !== 'deleted');
-    const qLower: string = q.toLowerCase();
+    const nowMs: number = Date.now();
+    const parsed: ParsedSearchQuery = TextSearchToolkit.parseSearchQuery(rawTrimmed, nowMs);
+    if (parsed.conflict) {
+      return null;
+    }
+
+    const pool: MemoryCard[] = MemoryRecallEngine.filterByParsedQuery(allMemories, parsed, nowMs);
+    if (pool.length === 0) {
+      return null;
+    }
+
+    const effectiveQuery: string = parsed.freeText.trim();
+    const qFold: string = TextSearchToolkit.foldTextWithOffsets(effectiveQuery).folded;
+
+    // Filter-only query (e.g. "7d", "券:", "in:周末聚餐")
+    if (qFold.length === 0) {
+      const sortedPool: MemoryCard[] = pool.slice();
+      sortedPool.sort((a: MemoryCard, b: MemoryCard): number => {
+        const archA: number = a.lifecycle === 'archived' ? 1 : 0;
+        const archB: number = b.lifecycle === 'archived' ? 1 : 0;
+        if (archA !== archB) {
+          return archA - archB;
+        }
+        const fA: number = frecencyMap !== undefined ? (frecencyMap.get(a.memoryId) ?? 0) : 0;
+        const fB: number = frecencyMap !== undefined ? (frecencyMap.get(b.memoryId) ?? 0) : 0;
+        if (fA !== fB) {
+          return fB - fA;
+        }
+        return b.syncVersion - a.syncVersion;
+      });
+      const filterDesc: string = parsed.activeFilters.join(' · ');
+      return {
+        headline: `按条件筛选到 ${sortedPool.length} 条记忆`,
+        detail: filterDesc.length > 0 ? `已应用：${filterDesc}` : `共 ${sortedPool.length} 条相关记忆。`,
+        matchedCards: sortedPool,
+        candidates: MemoryRecallEngine.buildSequentialCandidates(
+          sortedPool,
+          10,
+          1,
+          92,
+          5,
+          60,
+          '筛选命中',
+          ''
+        ),
+        isHighConfidence: sortedPool.length === 1,
+        activeFilters: parsed.activeFilters,
+      };
+    }
 
     // Intent A: Expiring / Deadline / Follow-up questions
-    if (MemoryRecallEngine.containsAny(qLower, DEADLINE_KEYWORDS)) {
-      const dueCards: MemoryCard[] = active.filter(
+    if (MemoryRecallEngine.containsAny(qFold, DEADLINE_KEYWORDS)) {
+      const dueCards: MemoryCard[] = pool.filter(
         (m: MemoryCard) =>
           (m.urgencyBadge !== undefined && m.urgencyBadge.length > 0) ||
           m.category === 'coupon' ||
@@ -175,15 +326,25 @@ export class MemoryRecallEngine {
           headline: `为你找到 ${dueCards.length} 条临近待处理记忆`,
           detail: `最紧迫的是 ${titles}，建议优先处理。`,
           matchedCards: dueCards,
-          candidates: MemoryRecallEngine.buildSequentialCandidates(dueCards, 12, 2, 96, 9, 68),
+          candidates: MemoryRecallEngine.buildSequentialCandidates(
+            dueCards,
+            12,
+            2,
+            96,
+            9,
+            68,
+            '期限提醒',
+            effectiveQuery
+          ),
           isHighConfidence: dueCards.length === 1,
+          activeFilters: parsed.activeFilters,
         };
       }
     }
 
     // Intent B: Parking spot recall
-    if (MemoryRecallEngine.containsAny(qLower, PARKING_KEYWORDS)) {
-      const parkCards: MemoryCard[] = active.filter(
+    if (MemoryRecallEngine.containsAny(qFold, PARKING_KEYWORDS)) {
+      const parkCards: MemoryCard[] = pool.filter(
         (m: MemoryCard) =>
           m.category === 'parking' || m.title.includes('车位') || m.userNote.includes('停车')
       );
@@ -195,42 +356,162 @@ export class MemoryRecallEngine {
             ? `位于 ${latest.location.locationName} · ${latest.userNote}`
             : latest.userNote,
           matchedCards: parkCards,
-          candidates: MemoryRecallEngine.buildSequentialCandidates(parkCards, 15, 3, 98, 10, 72),
+          candidates: MemoryRecallEngine.buildSequentialCandidates(
+            parkCards,
+            15,
+            3,
+            98,
+            10,
+            72,
+            '停车定位',
+            effectiveQuery
+          ),
           isHighConfidence: true,
+          activeFilters: parsed.activeFilters,
         };
       }
     }
 
-    // Intent C: Conversational keyword + bigram + synonym scoring across all memories
-    const finalTerms: string[] = MemoryRecallEngine.expandQueryTerms(qLower);
+    // Intent C: Tiered OCR-space-tolerant folding + bigram + synonym + Pinyin scoring
+    const finalTerms: string[] = MemoryRecallEngine.expandQueryTerms(qFold);
     const scored: ScoredCard[] = [];
-    for (let i: number = 0; i < active.length; i++) {
-      const m: MemoryCard = active[i];
-      const tags: string = m.aiFields?.implicitTags ? m.aiFields.implicitTags.join(' ') : '';
-      const haystack: string =
-        `${m.title} ${m.userNote} ${m.ocrText} ${m.spaceName} ${tags} ${m.capturedAt ?? ''} ${m.capturedTimeLabel ?? ''} ${m.updatedAtLabel} ${m.location?.locationName ?? ''} ${m.location?.businessDistrict ?? ''} ${m.location?.fullAddress ?? ''} ${m.aiFields?.amountPaid ?? ''} ${m.aiFields?.pickupOrVoucherCode ?? ''}`.toLowerCase();
+
+    for (let i: number = 0; i < pool.length; i++) {
+      const m: MemoryCard = pool[i];
+      const titleNoteRaw: string = `${m.title} ${m.userNote}`.trim();
+      const locationRaw: string = `${m.location?.locationName ?? ''} ${m.location?.businessDistrict ?? ''} ${m.location?.fullAddress ?? ''} ${m.spaceName}`.trim();
+      const tagsRaw: string = [
+        m.aiFields?.implicitTags ? m.aiFields.implicitTags.join(' ') : '',
+        m.aiFields?.amountPaid ?? '',
+        m.aiFields?.pickupOrVoucherCode ?? '',
+        m.aiFields?.phoneNumber ?? '',
+        m.capturedTimeLabel ?? '',
+      ].join(' ').trim();
+      const ocrRaw: string = m.ocrText;
+
+      const titleNoteFold: string = TextSearchToolkit.foldTextWithOffsets(titleNoteRaw).folded;
+      const locationFold: string = TextSearchToolkit.foldTextWithOffsets(locationRaw).folded;
+      const tagsFold: string = TextSearchToolkit.foldTextWithOffsets(tagsRaw).folded;
+      const ocrFold: string = TextSearchToolkit.foldTextWithOffsets(ocrRaw).folded;
 
       let score: number = 0;
-      if (haystack.includes(qLower)) {
-        score += 10;
+      let tier: number = 3;
+      let matchSource: string = '图片文字 OCR';
+      let excerptSource: string = m.userNote.length > 0 ? m.userNote : m.ocrText;
+
+      if (titleNoteFold.includes(qFold)) {
+        score += 24;
+        tier = 0;
+        matchSource = '标题与备注';
+        excerptSource = m.userNote.length > 0 ? m.userNote : m.title;
+      } else if (locationFold.includes(qFold)) {
+        score += 18;
+        tier = 1;
+        matchSource = '位置地点';
+        excerptSource = locationRaw;
+      } else if (tagsFold.includes(qFold)) {
+        score += 16;
+        tier = 1;
+        matchSource = '标签与凭证';
+        excerptSource = tagsRaw;
+      } else if (ocrFold.includes(qFold)) {
+        score += 14;
+        tier = 2;
+        matchSource = '图片文字 OCR';
+        excerptSource = ocrRaw;
       }
+
       for (let t: number = 0; t < finalTerms.length; t++) {
-        if (finalTerms[t].length >= 1 && haystack.includes(finalTerms[t])) {
-          score += finalTerms[t].length >= 2 ? 3 : 1;
+        const term: string = finalTerms[t];
+        const weight: number = term.length >= 2 ? 3 : 1;
+        if (titleNoteFold.includes(term)) {
+          score += weight * 2;
+          if (tier > 0) {
+            tier = 0;
+            matchSource = '标题与备注';
+            excerptSource = m.userNote.length > 0 ? m.userNote : m.title;
+          }
+        } else if (locationFold.includes(term)) {
+          score += weight * 1.5;
+          if (tier > 1) {
+            tier = 1;
+            matchSource = '位置地点';
+            excerptSource = locationRaw;
+          }
+        } else if (tagsFold.includes(term)) {
+          score += weight * 1.4;
+          if (tier > 1) {
+            tier = 1;
+            matchSource = '标签与凭证';
+            excerptSource = tagsRaw;
+          }
+        } else if (ocrFold.includes(term)) {
+          score += weight;
+          if (tier > 2) {
+            tier = 2;
+            matchSource = '图片文字 OCR';
+            excerptSource = ocrRaw;
+          }
         }
       }
+
+      if (score === 0) {
+        const pyTitle: PinyinMatchResult = TextSearchToolkit.matchPinyinQuery(m.title, effectiveQuery);
+        const pyLoc: PinyinMatchResult = pyTitle.matched
+          ? pyTitle
+          : TextSearchToolkit.matchPinyinQuery(locationRaw, effectiveQuery);
+        const pyNote: PinyinMatchResult = (pyTitle.matched || pyLoc.matched)
+          ? pyLoc
+          : TextSearchToolkit.matchPinyinQuery(m.userNote, effectiveQuery);
+        if (pyTitle.matched || pyLoc.matched || pyNote.matched) {
+          const rank: number = pyTitle.matched ? pyTitle.rank : (pyLoc.matched ? pyLoc.rank : pyNote.rank);
+          score = Math.max(4, 10 - rank * 2);
+          tier = pyTitle.matched ? 0 : 1;
+          matchSource = '拼音首字母';
+          excerptSource = pyTitle.matched ? m.title : (pyLoc.matched ? locationRaw : m.userNote);
+        }
+      }
+
       if (score > 0) {
-        scored.push({ card: m, score });
+        const ex: ExcerptResult = TextSearchToolkit.buildHighlightedExcerpt(
+          excerptSource,
+          effectiveQuery,
+          64
+        );
+        const frec: number = frecencyMap !== undefined ? (frecencyMap.get(m.memoryId) ?? 0) : 0;
+        scored.push({
+          card: m,
+          score,
+          tier,
+          archivedPenalty: m.lifecycle === 'archived' ? 1 : 0,
+          frecency: frec,
+          matchSource,
+          matchedExcerpt: ex.excerpt,
+        });
       }
     }
 
-    scored.sort((a: ScoredCard, b: ScoredCard) => b.score - a.score);
-    const matched: MemoryCard[] = scored.map((s: ScoredCard) => s.card);
+    scored.sort((a: ScoredCard, b: ScoredCard): number => {
+      if (a.archivedPenalty !== b.archivedPenalty) {
+        return a.archivedPenalty - b.archivedPenalty;
+      }
+      if (a.tier !== b.tier) {
+        return a.tier - b.tier;
+      }
+      if (a.score !== b.score) {
+        return b.score - a.score;
+      }
+      if (a.frecency !== b.frecency) {
+        return b.frecency - a.frecency;
+      }
+      return b.card.syncVersion - a.card.syncVersion;
+    });
 
-    if (matched.length === 0) {
+    if (scored.length === 0) {
       return null;
     }
 
+    const matched: MemoryCard[] = scored.map((s: ScoredCard) => s.card);
     const maxScore: number = scored[0].score;
     const secondScore: number = scored.length > 1 ? scored[1].score : 0;
     const candidates: ScoredRecallCandidate[] = scored.map((s: ScoredCard) => {
@@ -239,10 +520,13 @@ export class MemoryRecallEngine {
         card: s.card,
         score: s.score,
         matchPercent: pct,
+        matchSource: s.matchSource,
+        matchedExcerpt: s.matchedExcerpt,
       };
       return item;
     });
-    const isHighConf: boolean = scored.length === 1 || (maxScore >= 6 && maxScore >= secondScore + 3);
+    const isHighConf: boolean =
+      scored.length === 1 || (maxScore >= 12 && maxScore >= secondScore + 5);
 
     const top: MemoryCard = matched[0];
     const locBit: string = top.location !== undefined ? `，位置在 ${top.location.locationName}` : '';
@@ -257,6 +541,7 @@ export class MemoryRecallEngine {
       matchedCards: matched,
       candidates,
       isHighConfidence: isHighConf,
+      activeFilters: parsed.activeFilters,
     };
   }
 
@@ -273,7 +558,6 @@ export class MemoryRecallEngine {
     for (let i: number = 0; i < baseTokens.length; i++) {
       const tok: string = baseTokens[i];
       expanded.push(tok);
-      // Also split 2-char Chinese bigrams for flexible matching (e.g. "杭州烧烤店" -> "杭州", "烧烤")
       if (tok.length >= 3) {
         for (let j: number = 0; j < tok.length - 1; j++) {
           expanded.push(tok.slice(j, j + 2));

@@ -1,7 +1,7 @@
-import { AppConfig } from '../config/AppConfig';
 import { MemoryCard } from '../model/MemoraModels';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import { ScoredRecallCandidate, SmartSearchAnswer } from '../services/harmony/MemoryRecallEngine';
+import { TextHighlightSegment, TextSearchToolkit } from '../services/harmony/TextSearchToolkit';
 import { MemoraTheme } from '../theme/MemoraTheme';
 import { MemoryFormatters } from '../utils/MemoryFormatters';
 import { MemoryPhotoImage } from './MemoryPhotoImage';
@@ -19,6 +19,18 @@ export struct RankedRecallModal {
   build() {
     Scroll() {
       Column({ space: 14 }) {
+        // Centered Top Grabber Pill
+        Row() {
+          Column()
+            .width(38)
+            .height(4.5)
+            .borderRadius(3)
+            .backgroundColor('#DCD9D2')
+        }
+        .width('100%')
+        .padding({ top: 2, bottom: 2 })
+        .justifyContent(FlexAlign.Center)
+
         if (this.recallResult !== null && this.recallResult.candidates.length > 0) {
           Column({ space: 4 }) {
             Row({ space: 6 }) {
@@ -101,17 +113,52 @@ export struct RankedRecallModal {
             .clip(true)
 
             Column({ space: 4 }) {
-              Text(this.recallResult.candidates[0].card.title)
-                .fontSize(16)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(MemoraTheme.INK_PRIMARY)
-                .width('100%')
-              Text(this.recallResult.candidates[0].card.userNote)
+              Row({ space: 6 }) {
+                Text(this.recallResult.candidates[0].card.title)
+                  .fontSize(16)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(MemoraTheme.INK_PRIMARY)
+                  .layoutWeight(1)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                if (this.recallResult.candidates[0].matchSource.length > 0) {
+                  Text(this.recallResult.candidates[0].matchSource)
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(MemoraTheme.ACCENT_MINT)
+                    .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                    .borderRadius(MemoraTheme.RADIUS_PILL)
+                    .backgroundColor(MemoraTheme.ACCENT_MINT_SOFT)
+                }
+              }
+              .width('100%')
+              if (this.recallResult.candidates[0].matchedExcerpt.length > 0) {
+                Text() {
+                  ForEach(
+                    TextSearchToolkit.splitHighlightSegments(
+                      this.recallResult.candidates[0].matchedExcerpt,
+                      this.recallQueryText
+                    ),
+                    (seg: TextHighlightSegment) => {
+                      Span(seg.text)
+                        .fontColor(seg.highlighted ? MemoraTheme.ACCENT_CORAL : MemoraTheme.INK_SECONDARY)
+                        .fontWeight(seg.highlighted ? FontWeight.Bold : FontWeight.Normal)
+                    },
+                    (seg: TextHighlightSegment, idx: number) => `${idx}_${seg.highlighted}_${seg.text}`
+                  )
+                }
                 .fontSize(13)
-                .fontColor(MemoraTheme.INK_SECONDARY)
                 .maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .width('100%')
+              } else {
+                Text(this.recallResult.candidates[0].card.userNote)
+                  .fontSize(13)
+                  .fontColor(MemoraTheme.INK_SECONDARY)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+              }
             }
             .width('100%')
             .padding(14)
@@ -153,15 +200,16 @@ export struct RankedRecallModal {
                     })
                   } else {
                     Column() {
-                      Text(cand.card.title.slice(0, 2))
+                      Text(MemoryFormatters.getCardBadgeTitle(cand.card))
                         .fontSize(12)
                         .fontWeight(FontWeight.Bold)
-                        .fontColor(MemoraTheme.INK_PRIMARY)
+                        .fontColor(cand.card.heroAccentHex)
                     }
                     .width(50)
                     .height(50)
                     .borderRadius(10)
-                    .backgroundColor(MemoraTheme.BG_SUBTLE)
+                    .backgroundColor(cand.card.heroBgHex)
+                    .border({ width: 0.5, color: '#14000000' })
                     .justifyContent(FlexAlign.Center)
                     .alignItems(HorizontalAlign.Center)
                   }
@@ -173,11 +221,33 @@ export struct RankedRecallModal {
                       .fontColor(MemoraTheme.INK_PRIMARY)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    Text(cand.card.location?.locationName ?? cand.card.userNote)
+                    if (cand.matchedExcerpt.length > 0) {
+                      Text() {
+                        ForEach(
+                          TextSearchToolkit.splitHighlightSegments(cand.matchedExcerpt, this.recallQueryText),
+                          (seg: TextHighlightSegment) => {
+                            Span(seg.text)
+                              .fontColor(seg.highlighted ? MemoraTheme.ACCENT_CORAL : MemoraTheme.INK_MUTED)
+                              .fontWeight(seg.highlighted ? FontWeight.Bold : FontWeight.Normal)
+                          },
+                          (seg: TextHighlightSegment, idx: number) => `${idx}_${seg.highlighted}_${seg.text}`
+                        )
+                      }
                       .fontSize(12)
-                      .fontColor(MemoraTheme.INK_MUTED)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    } else {
+                      Text(cand.card.location?.locationName ?? cand.card.userNote)
+                        .fontSize(12)
+                        .fontColor(MemoraTheme.INK_MUTED)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    }
+                    if (cand.matchSource.length > 0) {
+                      Text(cand.isSemantic === true ? `${cand.matchSource} · 补充` : cand.matchSource)
+                        .fontSize(10)
+                        .fontColor(MemoraTheme.ACCENT_VIOLET)
+                    }
                   }
                   .alignItems(HorizontalAlign.Start)
                   .layoutWeight(1)
@@ -212,8 +282,9 @@ export struct RankedRecallModal {
         }
       }
       .width('100%')
-      .padding({ left: 20, right: 20, top: 8, bottom: 28 })
+      .padding({ left: 24, right: 24, top: 10, bottom: 34 })
     }
+    .align(Alignment.TopStart)
     .backgroundColor(MemoraTheme.BG_CARD)
   }
 }
@@ -231,6 +302,18 @@ export struct CreateJoinSpaceModal {
 
   build() {
     Column({ space: 16 }) {
+      // Centered Top Grabber Pill
+      Row() {
+        Column()
+          .width(38)
+          .height(4.5)
+          .borderRadius(3)
+          .backgroundColor('#DCD9D2')
+      }
+      .width('100%')
+      .padding({ top: 2, bottom: 2 })
+      .justifyContent(FlexAlign.Center)
+
       Row({ space: 6 }) {
         Button('新建共享空间')
           .layoutWeight(1)
@@ -320,7 +403,7 @@ export struct CreateJoinSpaceModal {
       }
     }
     .width('100%')
-    .padding({ left: 20, right: 20, top: 8, bottom: 28 })
+    .padding({ left: 24, right: 24, top: 10, bottom: 34 })
     .backgroundColor(MemoraTheme.BG_CARD)
   }
 }
@@ -342,6 +425,18 @@ export struct AccountLoginModal {
 
   build() {
     Column({ space: 16 }) {
+      // Centered Top Grabber Pill
+      Row() {
+        Column()
+          .width(38)
+          .height(4.5)
+          .borderRadius(3)
+          .backgroundColor('#DCD9D2')
+      }
+      .width('100%')
+      .padding({ top: 2, bottom: 2 })
+      .justifyContent(FlexAlign.Center)
+
       Column({ space: 4 }) {
         Text(this.isLoggedIn ? '已连接拾忆云端服务' : '登录拾忆云同步')
           .fontSize(18)
@@ -349,7 +444,7 @@ export struct AccountLoginModal {
           .fontColor(MemoraTheme.INK_PRIMARY)
         Text(
           this.isLoggedIn
-            ? `AWS Aurora DSQL & 私有 S3（${AppConfig.AWS_REGION}）`
+            ? '已开启多端云同步与共享空间协作'
             : '开启多端云同步、共享空间协作与位置主动提醒'
         )
           .fontSize(12.5)
@@ -464,7 +559,7 @@ export struct AccountLoginModal {
       }
     }
     .width('100%')
-    .padding({ left: 20, right: 20, top: 8, bottom: 28 })
+    .padding({ left: 24, right: 24, top: 10, bottom: 34 })
     .backgroundColor(MemoraTheme.BG_CARD)
   }
 }
@@ -481,6 +576,18 @@ export struct ByokConfigModal {
 
   build() {
     Column({ space: 12 }) {
+      // Centered Top Grabber Pill
+      Row() {
+        Column()
+          .width(38)
+          .height(4.5)
+          .borderRadius(3)
+          .backgroundColor('#DCD9D2')
+      }
+      .width('100%')
+      .padding({ top: 2, bottom: 2 })
+      .justifyContent(FlexAlign.Center)
+
       Column({ space: 3 }) {
         Text('自带 AI 密钥 (BYOK)')
           .fontSize(17)
@@ -537,7 +644,7 @@ export struct ByokConfigModal {
         })
     }
     .width('100%')
-    .padding({ left: 20, right: 20, top: 8, bottom: 28 })
+    .padding({ left: 24, right: 24, top: 10, bottom: 34 })
     .backgroundColor(MemoraTheme.BG_CARD)
   }
 }

@@ -1,15 +1,42 @@
 import { CardVisualKind, LocationContext, MemoryCard, SpaceItem } from '../../model/MemoraModels';
 import { AiCaptureDraft, ContextEngineService } from '../harmony/ContextEngineService';
 import { NativeKitsService } from '../harmony/NativeKitsService';
+import { ResolvedTemporalEvent, TemporalResolver } from '../harmony/TemporalResolver';
+import {
+  ParsedSearchQuery,
+  PinyinMatchResult,
+  TextSearchToolkit,
+} from '../harmony/TextSearchToolkit';
+
+export const PIPELINE_OCR: number = 1;
+export const PIPELINE_AI_ENRICH: number = 2;
+export const PIPELINE_GEO: number = 4;
+export const PIPELINE_SYNC: number = 8;
+
+const HOUR_MS: number = 60 * 60 * 1000;
+
+export interface MemoryUsageStat {
+  opens: number;
+  lastUsedMs: number;
+}
+
+export interface MemoryPipelineState {
+  todoMask: number;
+  failedMask: number;
+  retryAfterMs: number;
+  baseVersion: number;
+}
 
 /**
  * Local-First prototype repository backing the Xiaohongshu x Dewu 2-column masonry feed
- * and flagship Spaces hub.
+ * and flagship Spaces hub. Includes Frecency tracking and bitmask pipeline state guards.
  */
 export class LocalMemoryRepository {
   private static instance: LocalMemoryRepository | null = null;
   private spaces: SpaceItem[] = [];
   private memories: MemoryCard[] = [];
+  private usageStats: Map<string, MemoryUsageStat> = new Map<string, MemoryUsageStat>();
+  private pipelineStates: Map<string, MemoryPipelineState> = new Map<string, MemoryPipelineState>();
 
   private constructor() {
     this.seedPrototypeData();
@@ -23,6 +50,21 @@ export class LocalMemoryRepository {
   }
 
   private seedPrototypeData(): void {
+    const seedNowMs: number = Date.now();
+    const noticeTemporal: ResolvedTemporalEvent = TemporalResolver.resolveFromText('下周一 10:00', seedNowMs);
+    const noticeDateStr: string = noticeTemporal.eventAt !== undefined
+      ? TemporalResolver.formatCompactDateOnly(noticeTemporal.eventAt, seedNowMs)
+      : '1月4日';
+    const noticeShortStr: string = noticeTemporal.eventAt !== undefined
+      ? TemporalResolver.formatShortEventDate(noticeTemporal.eventAt, seedNowMs)
+      : '1月4日 10:00';
+    const voucherTemporal: ResolvedTemporalEvent = TemporalResolver.resolveFromText('12月31日前有效', seedNowMs);
+    const voucherRemind: ResolvedTemporalEvent = TemporalResolver.resolveFromText(
+      '提前1天',
+      seedNowMs,
+      voucherTemporal.eventAt
+    );
+
     this.spaces = [
       {
         spaceId: 'space_personal',
@@ -113,6 +155,11 @@ export class LocalMemoryRepository {
         localImageUri: '',
         ocrText: '湖畔双人炭火烧肉套餐 原价398 实付198元 12月31日前有效 至少提前1天电话预约 周末不可用',
         urgencyBadge: '剩2天预约',
+        createdAtMs: seedNowMs - 6 * HOUR_MS,
+        eventAt: voucherTemporal.eventAt,
+        remindAt: voucherRemind.remindAt ?? voucherTemporal.remindAt,
+        expireArchiveAt: voucherTemporal.expireArchiveAt,
+        eventTimeRaw: '12月31日前有效',
         location: {
           locationName: '西湖湖滨银泰',
           businessDistrict: '西湖商圈',
@@ -129,6 +176,9 @@ export class LocalMemoryRepository {
           expiryDate: '12-31',
           expiryYearConfirmed: false,
           bookingDeadline: '至少提前1天预约',
+          eventAt: voucherTemporal.eventAt,
+          remindAt: voucherRemind.remindAt ?? voucherTemporal.remindAt,
+          expireArchiveAt: voucherTemporal.expireArchiveAt,
           amountPaid: '198元',
           pickupOrVoucherCode: '8842-9910',
           phoneNumber: '0571-88881234',
@@ -187,13 +237,22 @@ export class LocalMemoryRepository {
         heroHeight: 136,
         heroBgHex: '#EEF1F6',
         heroAccentHex: '#3B4252',
-        heroHeadline: '改至下周一 10:00',
+        heroHeadline: `改至 ${noticeShortStr}`,
         heroSubline: '地点3楼不变 · 旧提醒已自动取消',
-        title: '物业材料提交改至下周一',
+        title: `物业材料提交改至 ${noticeDateStr}`,
         userNote: '群里刚改期，不用周五请假去交了',
         localImageUri: '',
-        ocrText: '各位业主，原定周五提交的装修备案材料改至下周一上午10点，地点3楼物业中心不变。',
-        urgencyBadge: '下周一 09:00',
+        ocrText: `各位业主，原定周五提交的装修备案材料改至${noticeShortStr}，地点3楼物业中心不变。`,
+        createdAtMs: seedNowMs - 24 * HOUR_MS,
+        eventAt: noticeTemporal.eventAt,
+        remindAt: noticeTemporal.remindAt,
+        expireArchiveAt: noticeTemporal.expireArchiveAt,
+        eventTimeRaw: '下周一 10:00',
+        aiFields: {
+          eventAt: noticeTemporal.eventAt,
+          remindAt: noticeTemporal.remindAt,
+          expireArchiveAt: noticeTemporal.expireArchiveAt,
+        },
         location: {
           locationName: '小区3楼物业中心',
           businessDistrict: '小区附近',
@@ -239,6 +298,8 @@ export class LocalMemoryRepository {
         primaryActionLabel: '复制码',
         secondaryActionLabel: '标记完成',
         syncVersion: 14,
+        createdAtMs: seedNowMs - 2 * HOUR_MS,
+        expireArchiveAt: new Date(seedNowMs + 3 * 24 * HOUR_MS).toISOString(),
         updatedAtLabel: '2小时前',
       },
       {
@@ -266,6 +327,33 @@ export class LocalMemoryRepository {
         updatedAtLabel: '周一',
       },
     ];
+    this.sweepExpiredMemories(seedNowMs);
+  }
+
+  /**
+   * Auto-archives expired temporary/past-event memories and refreshes live countdown
+   * badges against `nowMs` so no card stays stuck showing a stale relative phrase.
+   */
+  sweepExpiredMemories(nowMs: number = Date.now()): number {
+    let archivedCount: number = 0;
+    for (let i: number = 0; i < this.memories.length; i++) {
+      const m: MemoryCard = this.memories[i];
+      if (m.lifecycle === 'deleted' || m.lifecycle === 'archived') {
+        continue;
+      }
+      if (TemporalResolver.isExpired(m, nowMs)) {
+        m.lifecycle = 'archived';
+        m.urgencyBadge = undefined;
+        m.syncVersion = nowMs;
+        this.touchSpaceVersion(m.spaceId);
+        archivedCount += 1;
+        continue;
+      }
+      if (m.eventAt !== undefined || m.remindAt !== undefined) {
+        m.urgencyBadge = TemporalResolver.formatDynamicUrgencyBadge(m, nowMs);
+      }
+    }
+    return archivedCount;
   }
 
   getSpaces(): SpaceItem[] {
@@ -300,6 +388,7 @@ export class LocalMemoryRepository {
   }
 
   getActiveMemories(): MemoryCard[] {
+    this.sweepExpiredMemories();
     return this.memories.filter(
       (m: MemoryCard) => m.lifecycle !== 'deleted' && m.lifecycle !== 'archived'
     );
@@ -429,24 +518,118 @@ export class LocalMemoryRepository {
     return matched;
   }
 
+  recordMemoryOpen(memoryId: string): void {
+    const existing: MemoryUsageStat | undefined = this.usageStats.get(memoryId);
+    const nowMs: number = Date.now();
+    if (existing !== undefined) {
+      this.usageStats.set(memoryId, {
+        opens: existing.opens + 1,
+        lastUsedMs: nowMs,
+      });
+    } else {
+      this.usageStats.set(memoryId, {
+        opens: 1,
+        lastUsedMs: nowMs,
+      });
+    }
+  }
+
+  getFrecencyScore(memoryId: string, nowMs: number = Date.now()): number {
+    const stat: MemoryUsageStat | undefined = this.usageStats.get(memoryId);
+    if (stat === undefined || stat.opens <= 0) {
+      return 0;
+    }
+    const ageHours: number = Math.max(0, nowMs - stat.lastUsedMs) / HOUR_MS;
+    let weight: number = 0.5;
+    if (ageHours <= 4) {
+      weight = 4.0;
+    } else if (ageHours <= 24) {
+      weight = 2.5;
+    } else if (ageHours <= 24 * 7) {
+      weight = 1.5;
+    } else if (ageHours <= 24 * 30) {
+      weight = 1.0;
+    }
+    return stat.opens * weight;
+  }
+
+  getFrecencyMap(): Map<string, number> {
+    const map: Map<string, number> = new Map<string, number>();
+    const nowMs: number = Date.now();
+    this.usageStats.forEach((_stat: MemoryUsageStat, id: string) => {
+      const score: number = this.getFrecencyScore(id, nowMs);
+      if (score > 0) {
+        map.set(id, score);
+      }
+    });
+    return map;
+  }
+
+  getPipelineState(memoryId: string): MemoryPipelineState | undefined {
+    return this.pipelineStates.get(memoryId);
+  }
+
+  markPipelineStageFailed(
+    memoryId: string,
+    stageBit: number,
+    retryDelayMs: number = 60000
+  ): void {
+    const current: MemoryPipelineState = this.pipelineStates.get(memoryId) ?? {
+      todoMask: 0,
+      failedMask: 0,
+      retryAfterMs: 0,
+      baseVersion: 0,
+    };
+    this.pipelineStates.set(memoryId, {
+      todoMask: current.todoMask | stageBit,
+      failedMask: current.failedMask | stageBit,
+      retryAfterMs: Date.now() + retryDelayMs,
+      baseVersion: current.baseVersion,
+    });
+  }
+
   searchMemories(
     query: string,
     tab: string,
     filterPill: string,
     spaceIdFilter: string = ''
   ): MemoryCard[] {
-    const q: string = query.trim().toLowerCase();
-    const synonymQ: string = q.replace('烤肉', '烧肉').replace('聚会', '聚餐');
+    const nowMs: number = Date.now();
+    this.sweepExpiredMemories(nowMs);
+    const parsed: ParsedSearchQuery = TextSearchToolkit.parseSearchQuery(query, nowMs);
+    if (parsed.conflict) {
+      return [];
+    }
 
-    return this.getMemories().filter((m: MemoryCard) => {
-      if (m.lifecycle === 'archived') {
-        if (q.length === 0) {
-          return false;
-        }
+    const qFold: string = TextSearchToolkit.foldTextWithOffsets(parsed.freeText).folded;
+    const synonymQ: string = qFold.replace('烤肉', '烧肉').replace('聚会', '聚餐');
+    const spaceHintFold: string = parsed.spaceHint.length > 0
+      ? TextSearchToolkit.foldTextWithOffsets(parsed.spaceHint).folded
+      : '';
+
+    const filtered: MemoryCard[] = this.getMemories().filter((m: MemoryCard) => {
+      if (m.lifecycle === 'archived' && qFold.length === 0 && !parsed.includeArchived) {
+        return false;
       }
       if (spaceIdFilter.length > 0 && m.spaceId !== spaceIdFilter) {
         return false;
       }
+      if (parsed.category !== '' && m.category !== parsed.category) {
+        return false;
+      }
+      if (parsed.privacyFilter !== '' && m.privacy !== parsed.privacyFilter) {
+        return false;
+      }
+      if (spaceHintFold.length > 0) {
+        const spFold: string = TextSearchToolkit.foldTextWithOffsets(m.spaceName).folded;
+        if (!spFold.includes(spaceHintFold)) {
+          return false;
+        }
+      }
+      if (!TextSearchToolkit.matchesTimeWindow(m, parsed.afterMs, parsed.beforeMs, nowMs)) {
+        return false;
+      }
+
       if (tab === 'shared' && !m.isSharedSpace) {
         return false;
       }
@@ -481,13 +664,35 @@ export class LocalMemoryRepository {
         }
       }
 
-      if (q.length === 0) {
+      if (qFold.length === 0) {
         return true;
       }
-      const haystack: string =
-        `${m.title} ${m.userNote} ${m.ocrText} ${m.spaceName} ${m.location?.locationName ?? ''} ${m.location?.businessDistrict ?? ''} ${m.location?.fullAddress ?? ''}`.toLowerCase();
-      return haystack.includes(q) || haystack.includes(synonymQ);
+      const rawHaystack: string =
+        `${m.title} ${m.userNote} ${m.ocrText} ${m.spaceName} ${m.location?.locationName ?? ''} ${m.location?.businessDistrict ?? ''} ${m.location?.fullAddress ?? ''}`;
+      const foldedHaystack: string = TextSearchToolkit.foldTextWithOffsets(rawHaystack).folded;
+      if (foldedHaystack.includes(qFold) || foldedHaystack.includes(synonymQ)) {
+        return true;
+      }
+      const py: PinyinMatchResult = TextSearchToolkit.matchPinyinQuery(rawHaystack, parsed.freeText);
+      return py.matched;
     });
+
+    if (qFold.length > 0 || this.usageStats.size > 0) {
+      filtered.sort((a: MemoryCard, b: MemoryCard): number => {
+        const archA: number = a.lifecycle === 'archived' ? 1 : 0;
+        const archB: number = b.lifecycle === 'archived' ? 1 : 0;
+        if (archA !== archB) {
+          return archA - archB;
+        }
+        const fA: number = this.getFrecencyScore(a.memoryId, nowMs);
+        const fB: number = this.getFrecencyScore(b.memoryId, nowMs);
+        if (fA !== fB) {
+          return fB - fA;
+        }
+        return b.syncVersion - a.syncVersion;
+      });
+    }
+    return filtered;
   }
 
   addCapturedMemory(
@@ -616,6 +821,24 @@ export class LocalMemoryRepository {
     const hasVisualPhoto: boolean =
       inheritedLocalImage.length > 0 || (inheritedRemoteImage !== undefined && inheritedRemoteImage.length > 0);
 
+    const nowMs: number = Date.now();
+    this.sweepExpiredMemories(nowMs);
+    const resolvedTemporal: ResolvedTemporalEvent = TemporalResolver.resolveFromText(
+      `${voiceNote} ${ocrText} ${title}`,
+      nowMs
+    );
+    const eventAt: string | undefined = draft.eventAt ?? resolvedTemporal.eventAt;
+    const remindAt: string | undefined = draft.remindAt ?? resolvedTemporal.remindAt;
+    let expireArchiveAt: string | undefined = draft.expireArchiveAt ?? resolvedTemporal.expireArchiveAt;
+    if (expireArchiveAt === undefined && draft.isTemporary) {
+      const ttlHours: number = draft.category === 'parking' ? 24 : 72;
+      expireArchiveAt = new Date(nowMs + ttlHours * HOUR_MS).toISOString();
+    }
+    const eventTimeRaw: string | undefined = draft.eventTimeRaw ?? resolvedTemporal.rawPhrase;
+    const normalizedTitle: string = resolvedTemporal.eventAt !== undefined
+      ? TemporalResolver.replaceRelativePhraseWithConcreteDate(finalTitle, resolvedTemporal, nowMs)
+      : finalTitle;
+
     const newCard: MemoryCard = {
       memoryId: id,
       spaceId: targetSpaceId,
@@ -629,11 +852,11 @@ export class LocalMemoryRepository {
       heroHeight: hasVisualPhoto ? 174 : 138,
       heroBgHex: localOnly ? '#F3F4F6' : '#F2F4F8',
       heroAccentHex: localOnly ? '#52525B' : '#141414',
-      heroHeadline: draft.motivationTag.length > 0 ? draft.motivationTag : finalTitle,
+      heroHeadline: draft.motivationTag.length > 0 ? draft.motivationTag : normalizedTitle,
       heroSubline: localOnly
         ? '仅存本机 · 不上云'
         : (finalLocation !== undefined ? finalLocation.locationName : 'AI 正在匹配配图…'),
-      title: finalTitle,
+      title: normalizedTitle,
       motivationTag: draft.motivationTag,
       userNote: finalNote,
       localImageUri: inheritedLocalImage,
@@ -642,7 +865,7 @@ export class LocalMemoryRepository {
       ocrText:
         ocrText.trim().length > 0
           ? ocrText.trim()
-          : `${finalTitle} ${finalLocation !== undefined ? finalLocation.locationName : ''}`,
+          : `${normalizedTitle} ${finalLocation !== undefined ? finalLocation.locationName : ''}`,
       urgencyBadge: localOnly ? undefined : draft.urgencyBadge,
       location: finalLocation,
       relatedMemoryIds: relatedIds.length > 0 ? relatedIds : undefined,
@@ -650,17 +873,37 @@ export class LocalMemoryRepository {
         pickupOrVoucherCode: draft.extractedCode,
         phoneNumber: draft.extractedPhone,
         amountPaid: draft.extractedAmount,
+        eventAt,
+        remindAt,
+        expireArchiveAt,
         modelSource: draft.sourceBadge,
       },
       primaryActionLabel: localOnly ? '复制摘要' : (finalLocation !== undefined ? '去导航' : (draft.extractedCode !== undefined ? '复制码' : '设提醒')),
       secondaryActionLabel: '标记完成',
-      syncVersion: Date.now(),
+      syncVersion: nowMs,
+      createdAtMs: nowMs,
+      eventAt,
+      remindAt,
+      expireArchiveAt,
+      eventTimeRaw,
       capturedAt: capturedAt ?? resolvedLocation?.photoTakenAt,
       capturedTimeLabel,
       updatedAtLabel: capturedTimeLabel ?? '刚刚',
     };
+    if (!localOnly && (eventAt !== undefined || remindAt !== undefined)) {
+      newCard.urgencyBadge = TemporalResolver.formatDynamicUrgencyBadge(newCard, nowMs);
+    }
     this.memories.unshift(newCard);
     this.touchSpaceVersion(targetSpaceId);
+    const todoMask: number = localOnly
+      ? 0
+      : (PIPELINE_AI_ENRICH | (finalLocation !== undefined ? 0 : PIPELINE_GEO) | PIPELINE_SYNC);
+    this.pipelineStates.set(id, {
+      todoMask,
+      failedMask: 0,
+      retryAfterMs: 0,
+      baseVersion: newCard.syncVersion,
+    });
     return newCard;
   }
 
@@ -668,21 +911,49 @@ export class LocalMemoryRepository {
     memoryId: string,
     draft: AiCaptureDraft,
     downloadedLocalUri: string = '',
-    resolvedLocation?: LocationContext
+    resolvedLocation?: LocationContext,
+    expectedBaseVersion?: number
   ): boolean {
     const target: MemoryCard | undefined = this.getMemoryById(memoryId);
     if (target === undefined || target.lifecycle === 'deleted') {
       return false;
     }
-    if (draft.suggestedTitle.length > 0) {
+    const pipeline: MemoryPipelineState | undefined = this.pipelineStates.get(memoryId);
+    if (
+      expectedBaseVersion !== undefined &&
+      pipeline !== undefined &&
+      pipeline.baseVersion > expectedBaseVersion
+    ) {
+      return false;
+    }
+    if (draft.suggestedTitle.length > 0 && target.userFields?.title === undefined) {
       target.title = draft.suggestedTitle;
     }
     if (draft.motivationTag.length > 0) {
       target.motivationTag = draft.motivationTag;
       target.heroHeadline = draft.motivationTag;
     }
-    if (draft.urgencyBadge !== undefined && draft.urgencyBadge.length > 0) {
+    if (draft.eventAt !== undefined) {
+      target.eventAt = draft.eventAt;
+    }
+    if (draft.remindAt !== undefined) {
+      target.remindAt = draft.remindAt;
+    }
+    if (draft.expireArchiveAt !== undefined) {
+      target.expireArchiveAt = draft.expireArchiveAt;
+    }
+    if (draft.eventTimeRaw !== undefined) {
+      target.eventTimeRaw = draft.eventTimeRaw;
+    }
+    if (target.eventAt !== undefined || target.remindAt !== undefined) {
+      target.urgencyBadge = TemporalResolver.formatDynamicUrgencyBadge(target, Date.now());
+    } else if (draft.urgencyBadge !== undefined && draft.urgencyBadge.length > 0) {
       target.urgencyBadge = draft.urgencyBadge;
+    }
+    if (target.aiFields !== undefined) {
+      target.aiFields.eventAt = target.eventAt;
+      target.aiFields.remindAt = target.remindAt;
+      target.aiFields.expireArchiveAt = target.expireArchiveAt;
     }
     if (downloadedLocalUri.length > 0 && target.localImageUri.length === 0) {
       target.localImageUri = downloadedLocalUri;
@@ -731,6 +1002,15 @@ export class LocalMemoryRepository {
     }
     target.syncVersion = Date.now();
     this.touchSpaceVersion(target.spaceId);
+    if (pipeline !== undefined) {
+      const clearedMask: number = pipeline.todoMask & ~(PIPELINE_AI_ENRICH | PIPELINE_GEO);
+      this.pipelineStates.set(memoryId, {
+        todoMask: clearedMask,
+        failedMask: pipeline.failedMask & ~(PIPELINE_AI_ENRICH | PIPELINE_GEO),
+        retryAfterMs: 0,
+        baseVersion: target.syncVersion,
+      });
+    }
     return true;
   }
 
@@ -743,14 +1023,44 @@ export class LocalMemoryRepository {
       target.heroSubline = target.location !== undefined ? target.location.locationName : target.spaceName;
       target.syncVersion = Date.now();
     }
+    this.markPipelineStageFailed(memoryId, PIPELINE_AI_ENRICH);
   }
 
-  updateReminder(memoryId: string, label: string): void {
+  updateReminder(memoryId: string, labelOrDate: string): string {
     const target: MemoryCard | undefined = this.getMemoryById(memoryId);
-    if (target !== undefined && target.lifecycle !== 'deleted') {
-      target.urgencyBadge = label;
-      target.syncVersion = Date.now();
+    if (target === undefined || target.lifecycle === 'deleted') {
+      return labelOrDate;
     }
+    const nowMs: number = Date.now();
+    const resolved: ResolvedTemporalEvent = TemporalResolver.resolveFromText(
+      labelOrDate,
+      nowMs,
+      target.eventAt
+    );
+    if (resolved.remindAt !== undefined || resolved.eventAt !== undefined) {
+      target.remindAt = resolved.remindAt ?? resolved.eventAt;
+      if (target.eventAt === undefined && resolved.eventAt !== undefined) {
+        target.eventAt = resolved.eventAt;
+      }
+      if (resolved.expireArchiveAt !== undefined) {
+        target.expireArchiveAt = resolved.expireArchiveAt;
+      }
+      if (target.aiFields !== undefined) {
+        target.aiFields.eventAt = target.eventAt;
+        target.aiFields.remindAt = target.remindAt;
+        target.aiFields.expireArchiveAt = target.expireArchiveAt;
+      }
+      const formattedLabel: string = TemporalResolver.formatShortEventDate(
+        target.remindAt ?? target.eventAt ?? labelOrDate,
+        nowMs
+      );
+      target.urgencyBadge = TemporalResolver.formatDynamicUrgencyBadge(target, nowMs) ?? formattedLabel;
+      target.syncVersion = nowMs;
+      return formattedLabel;
+    }
+    target.urgencyBadge = labelOrDate;
+    target.syncVersion = nowMs;
+    return labelOrDate;
   }
 
   toggleGeofence(memoryId: string): boolean {

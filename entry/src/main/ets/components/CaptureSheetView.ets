@@ -1,12 +1,15 @@
+import { IBestSkeleton, IBestSwitch, IBestTag } from '@ibestservices/ibest-ui';
 import { LocationContext, SpaceItem } from '../model/MemoraModels';
 import { AiCaptureDraft } from '../services/harmony/ContextEngineService';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import { MemoraTheme } from '../theme/MemoraTheme';
+import { FluidPlasmaOrb } from './FluidPlasmaOrb';
 import { SiriVoiceWaveIndicator } from './SiriVoiceWaveIndicator';
 
 /**
- * Multimodal Capture Sheet (Photo Picker + EXIF Landmark/Time + AI Ghost Draft + Press-and-Hold Voice).
- * Extracted from Index.ets for clean separation of concerns and predictable sheet lifecycle cleanup.
+ * Multimodal Capture Sheet (FIT_CONTENT editorial composer).
+ * Generous horizontal/vertical margins, custom top grabber pill, spacious composer card,
+ * inline space/privacy controls, and sleek obsidian press-and-hold voice orb bar.
  */
 @Component
 export struct CaptureSheetView {
@@ -41,358 +44,450 @@ export struct CaptureSheetView {
     this.onSheetDisappear();
   }
 
+  private hasPreviewImage(): boolean {
+    if (this.capturedFileUri.length > 0) {
+      return true;
+    }
+    return this.aiDraft?.remoteCoverImageUrl !== undefined && this.aiDraft.remoteCoverImageUrl.length > 0;
+  }
+
+  private resolvePreviewImage(): string {
+    if (this.capturedFileUri.length > 0) {
+      return this.capturedFileUri;
+    }
+    return this.aiDraft?.remoteCoverImageUrl ?? '';
+  }
+
+  private resolveHeaderSubtitle(): string {
+    if (this.isAiAnalyzing) {
+      return '正在融合画面、位置与时间理解动机…';
+    }
+    if (this.capturedFileUri.length > 0) {
+      return '已添加图片 · 可补充一句语音备注';
+    }
+    return '输入文字、添加图片或长按下方说话';
+  }
+
+  private resolveLocationChipText(): string {
+    if (this.captureLocation === null) {
+      return '添加位置';
+    }
+    if (this.isResolvingPoi) {
+      return `${this.captureLocation.locationName}…`;
+    }
+    return this.captureLocation.locationName;
+  }
+
+  private isSpaceSelected(sp: SpaceItem): boolean {
+    return (
+      this.captureSpaceId === sp.spaceId ||
+      (this.captureSpaceId.length === 0 && sp.spaceType !== 'shared')
+    );
+  }
+
   build() {
-    Scroll() {
+    Column({ space: 16 }) {
+      // 1. Intentional Centered Top Grabber Pill
+      Row() {
+        Column()
+          .width(38)
+          .height(4.5)
+          .borderRadius(3)
+          .backgroundColor('#DCD9D2')
+      }
+      .width('100%')
+      .padding({ top: 2, bottom: 2 })
+      .justifyContent(FlexAlign.Center)
+
+      // 2. Editorial Header Row
+      Row({ space: 12 }) {
+        Column({ space: 4 }) {
+          Text('拾起一条记忆')
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(MemoraTheme.INK_PRIMARY)
+          Text(this.resolveHeaderSubtitle())
+            .fontSize(12)
+            .fontColor(MemoraTheme.INK_MUTED)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Button('保存')
+          .height(36)
+          .padding({ left: 20, right: 20 })
+          .fontSize(14)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(MemoraTheme.INK_ON_DARK)
+          .backgroundColor(MemoraTheme.BG_OBSIDIAN)
+          .borderRadius(MemoraTheme.RADIUS_PILL)
+          .onClick(() => {
+            HapticFeedback.lightTap();
+            this.onSave();
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      // 3. Spacious Unified Composer Card
       Column({ space: 12 }) {
-        // 1. Visual Preview Card + PhotoViewPicker
-        Row({ space: 12 }) {
-          if (this.capturedFileUri.length > 0) {
-            Image(this.capturedFileUri).width(58).height(58).borderRadius(12).objectFit(ImageFit.Cover)
-          } else if (this.aiDraft?.remoteCoverImageUrl !== undefined && this.aiDraft.remoteCoverImageUrl.length > 0) {
-            Image(this.aiDraft.remoteCoverImageUrl).width(58).height(58).borderRadius(12).objectFit(ImageFit.Cover)
-          } else {
-            Image($r('app.media.app_icon')).width(58).height(58).borderRadius(12).objectFit(ImageFit.Cover)
-          }
-
-          Column({ space: 4 }) {
-            Text(this.capturedTitle)
-              .fontSize(15)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(MemoraTheme.INK_PRIMARY)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Row({ space: 6 }) {
-              Column().width(7).height(7).borderRadius(4).backgroundColor(MemoraTheme.ACCENT_MINT)
-              Text(
-                this.isAiAnalyzing
-                  ? 'AI 正在融合画面、位置与时间理解动机…'
-                  : (this.capturedFileUri.length > 0
-                      ? '已存沙箱 · 支持多模态看图 + EXIF 地标'
-                      : '直接按住说话即可，或点右侧选图')
-              )
-                .fontSize(11.5)
-                .fontColor(MemoraTheme.INK_SECONDARY)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-
-          Button('选图')
-            .height(36)
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(MemoraTheme.INK_ON_DARK)
-            .backgroundColor(MemoraTheme.INK_PRIMARY)
-            .borderRadius(MemoraTheme.RADIUS_PILL)
-            .onClick(() => {
-              this.onPickPhoto();
-            })
-        }
-        .width('100%')
-        .padding(12)
-        .borderRadius(14)
-        .backgroundColor(MemoraTheme.BG_CANVAS)
-
-        // 2. Photo EXIF Landmark + Time + 1-Tap Switcher
-        Column({ space: 8 }) {
-          Row({ space: 8 }) {
-            if (this.captureLocation !== null) {
-              Text(
-                this.captureLocation.isLandmark
-                  ? '景点/地标'
-                  : (this.captureLocation.source === 'photo_exif' ? '照片定位' : '当前定位')
-              )
-                .fontSize(10.5)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(
-                  this.captureLocation.isLandmark
-                    ? MemoraTheme.ACCENT_VIOLET
-                    : (this.captureLocation.source === 'photo_exif' ? MemoraTheme.ACCENT_MINT : MemoraTheme.ACCENT_BLUE)
-                )
-                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                .borderRadius(MemoraTheme.RADIUS_PILL)
-                .backgroundColor(
-                  this.captureLocation.isLandmark
-                    ? MemoraTheme.ACCENT_VIOLET_SOFT
-                    : (this.captureLocation.source === 'photo_exif'
-                        ? MemoraTheme.ACCENT_MINT_SOFT
-                        : MemoraTheme.ACCENT_BLUE_SOFT)
-                )
-              Column({ space: 2 }) {
-                Text(
-                  this.isResolvingPoi
-                    ? `${this.captureLocation.locationName}（识别景点中…）`
-                    : this.captureLocation.locationName
-                )
-                  .fontSize(12.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(MemoraTheme.INK_PRIMARY)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                if (this.captureLocation.isLandmark && this.captureLocation.fullAddress !== undefined) {
-                  Text(this.captureLocation.fullAddress)
-                    .fontSize(10.5)
-                    .fontColor(MemoraTheme.INK_MUTED)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-            } else {
-              Text('未检测到照片位置')
-                .fontSize(12)
-                .fontColor(MemoraTheme.INK_MUTED)
-                .layoutWeight(1)
-              Text('关联当前位置 ›')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(MemoraTheme.INK_PRIMARY)
-                .onClick(() => {
-                  this.onBindCurrentGps();
-                })
-            }
-          }
-          .width('100%')
-
-          if (this.capturedPhotoTakenLabel.length > 0 || this.capturedPhotoTakenAt.length > 0) {
-            Row({ space: 6 }) {
-              Text('拍摄时间')
-                .fontSize(10.5)
-                .fontColor(MemoraTheme.INK_SECONDARY)
-                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                .borderRadius(MemoraTheme.RADIUS_PILL)
-                .backgroundColor(MemoraTheme.BG_SUBTLE)
-              Text(this.capturedPhotoTakenLabel.length > 0 ? this.capturedPhotoTakenLabel : this.capturedPhotoTakenAt)
-                .fontSize(11.5)
-                .fontColor(MemoraTheme.INK_PRIMARY)
-            }
-            .width('100%')
-          }
-
-          if (this.nearbyLandmarkChoices.length > 1) {
-            Scroll() {
-              Row({ space: 6 }) {
-                Text('附近地标:').fontSize(11).fontColor(MemoraTheme.INK_MUTED)
-                ForEach(this.nearbyLandmarkChoices, (poiName: string) => {
-                  Text(poiName)
-                    .fontSize(11)
-                    .fontWeight(this.captureLocation?.locationName === poiName ? FontWeight.Bold : FontWeight.Normal)
-                    .fontColor(
-                      this.captureLocation?.locationName === poiName
-                        ? MemoraTheme.INK_ON_DARK
-                        : MemoraTheme.INK_SECONDARY
-                    )
-                    .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-                    .borderRadius(MemoraTheme.RADIUS_PILL)
-                    .backgroundColor(
-                      this.captureLocation?.locationName === poiName ? MemoraTheme.INK_PRIMARY : MemoraTheme.BG_CARD
-                    )
-                    .onClick(() => {
-                      HapticFeedback.lightTap();
-                      this.onSelectLandmark(poiName);
-                    })
-                }, (poiName: string) => poiName)
-              }
-            }
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
-            .width('100%')
-          }
-        }
-        .width('100%')
-        .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-        .borderRadius(12)
-        .backgroundColor(MemoraTheme.BG_CANVAS)
-
-        // 3. AI Ghost Suggestion Card
-        if (this.aiDraft !== null && !this.dismissAiGhost) {
-          Column({ space: 8 }) {
-            Row({ space: 6 }) {
-              Text(`✨ ${this.aiDraft.scenarioLabel}`)
-                .fontSize(11.5)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(MemoraTheme.ACCENT_VIOLET)
-                .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                .borderRadius(MemoraTheme.RADIUS_PILL)
-                .backgroundColor(MemoraTheme.ACCENT_VIOLET_SOFT)
-              Blank()
-              Text(this.isAiAnalyzing ? '多模态理解中…' : this.aiDraft.sourceBadge)
-                .fontSize(10.5)
-                .fontColor(MemoraTheme.INK_MUTED)
-            }
-            .width('100%')
-
-            Text(`动机洞察：${this.aiDraft.suggestedNote}`)
-              .fontSize(12.5)
-              .fontColor(MemoraTheme.INK_SECONDARY)
-              .lineHeight(18)
-              .width('100%')
-
-            Row({ space: 8 }) {
-              if (this.captureVoiceText.trim().length === 0) {
-                Button('采纳填入文本框')
-                  .height(30)
-                  .fontSize(11.5)
-                  .fontColor(MemoraTheme.INK_ON_DARK)
-                  .backgroundColor(MemoraTheme.INK_PRIMARY)
-                  .borderRadius(MemoraTheme.RADIUS_PILL)
-                  .onClick(() => {
-                    HapticFeedback.lightTap();
-                    if (this.aiDraft !== null) {
-                      this.captureVoiceText = this.aiDraft.suggestedNote;
-                    }
-                  })
-              }
-              Button('收起建议')
-                .height(30)
-                .fontSize(11.5)
-                .fontColor(MemoraTheme.INK_SECONDARY)
-                .backgroundColor(MemoraTheme.BG_CARD)
-                .borderRadius(MemoraTheme.RADIUS_PILL)
-                .onClick(() => {
-                  this.dismissAiGhost = true;
-                })
-            }
-            .width('100%')
-          }
-          .width('100%')
-          .padding(12)
-          .borderRadius(14)
-          .backgroundColor('#F8F7FF')
-          .border({ width: 1, color: '#E9E5FF' })
-        }
-
-        // 4. Live Voice Banner
-        if (this.isListeningVoice) {
-          Row({ space: 12 }) {
-            SiriVoiceWaveIndicator({ wavePhase: this.wavePhase })
-            Column({ space: 2 }) {
-              Text('正在聆听，松开结束输入…')
-                .fontSize(13)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(MemoraTheme.INK_PRIMARY)
-              Text(this.voiceLiveInterim.length > 0 ? this.voiceLiveInterim : '直接说一句备注即可')
-                .fontSize(12)
-                .fontColor(MemoraTheme.INK_SECONDARY)
-                .maxLines(1)
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
-          }
-          .width('100%')
-          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-          .borderRadius(14)
-          .backgroundColor('#F4F0FF')
-        }
-
-        // 5. Editable Voice/Text Area
         TextArea({
           text: this.captureVoiceText,
           placeholder:
             this.aiDraft !== null
-              ? `不说话直接点「完成」将自动采用：${this.aiDraft.suggestedNote}`
-              : '按住下方按钮说一句话，松开后直接填在这里…',
+              ? `不输入将自动采用：${this.aiDraft.suggestedNote}`
+              : '记下想法、停车位、取件码或餐厅推荐…',
         })
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Normal)
+          .lineHeight(22)
           .fontColor(MemoraTheme.INK_PRIMARY)
-          .backgroundColor(MemoraTheme.BG_CANVAS)
-          .borderRadius(14)
-          .padding(12)
-          .height(84)
+          .placeholderColor(MemoraTheme.INK_MUTED)
+          .backgroundColor(Color.Transparent)
+          .padding({ left: 2, right: 2, top: 2, bottom: 2 })
+          .height(98)
           .width('100%')
           .onChange((val: string) => {
             this.captureVoiceText = val;
             this.onVoiceTextChange(val);
           })
 
-        // 6. Space Selector Pills
-        Scroll() {
-          Row({ space: 8 }) {
-            ForEach(this.spaces, (sp: SpaceItem) => {
-              Text(sp.spaceType === 'shared' ? `共享 · ${sp.name}` : sp.name)
-                .fontSize(12)
-                .fontWeight(this.captureSpaceId === sp.spaceId ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor(
-                  this.captureSpaceId === sp.spaceId ? MemoraTheme.INK_ON_DARK : MemoraTheme.INK_SECONDARY
-                )
-                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                .borderRadius(MemoraTheme.RADIUS_PILL)
-                .backgroundColor(
-                  this.captureSpaceId === sp.spaceId ? MemoraTheme.INK_PRIMARY : MemoraTheme.BG_SUBTLE
-                )
-                .onClick(() => {
-                  HapticFeedback.lightTap();
-                  this.captureSpaceId = sp.spaceId;
-                })
-            }, (sp: SpaceItem) => sp.spaceId)
-          }
-        }
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off)
-        .width('100%')
+        // Optional Photo Thumbnail + EXIF Time Strip
+        if (this.hasPreviewImage()) {
+          Row({ space: 10 }) {
+            Image(this.resolvePreviewImage())
+              .width(56)
+              .height(56)
+              .borderRadius(12)
+              .objectFit(ImageFit.Cover)
+              .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
 
-        // 7. Local-Only Privacy Toggle
-        Row() {
-          Text('仅存本机 · 不上传 AWS / 不参与推送')
-            .fontSize(12)
-            .fontColor(MemoraTheme.INK_SECONDARY)
-          Blank()
-          Toggle({ type: ToggleType.Switch, isOn: this.captureLocalOnly })
-            .selectedColor(MemoraTheme.INK_PRIMARY)
-            .onChange((isOn: boolean) => {
-              this.captureLocalOnly = isOn;
-            })
-        }
-        .width('100%')
-
-        // 8. Siri Press-Hold + Done Bar
-        Row({ space: 10 }) {
-          Row({ space: 8 }) {
-            if (this.isListeningVoice) {
-              SiriVoiceWaveIndicator({ wavePhase: this.wavePhase })
-              Text('松开结束').fontSize(15).fontWeight(FontWeight.Bold).fontColor(MemoraTheme.INK_ON_DARK)
-            } else {
-              Text('按住说话 · 松开即填入')
-                .fontSize(15)
+            Column({ space: 4 }) {
+              Text(this.capturedTitle)
+                .fontSize(13)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(MemoraTheme.INK_ON_DARK)
+                .fontColor(MemoraTheme.INK_PRIMARY)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (this.capturedPhotoTakenLabel.length > 0 || this.capturedPhotoTakenAt.length > 0) {
+                IBestTag({
+                  text: this.capturedPhotoTakenLabel.length > 0
+                    ? this.capturedPhotoTakenLabel
+                    : this.capturedPhotoTakenAt,
+                  round: true,
+                  tagSize: 'small',
+                  color: MemoraTheme.BG_SUBTLE,
+                  textColor: MemoraTheme.INK_SECONDARY,
+                })
+              } else {
+                Text('已存沙箱 · 支持多模态看图')
+                  .fontSize(11)
+                  .fontColor(MemoraTheme.INK_MUTED)
+              }
             }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
           }
-          .layoutWeight(1)
-          .height(50)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
+          .width('100%')
+        }
+
+        Divider().color(MemoraTheme.BORDER_HAIRLINE)
+
+        // Attachment Toolbar Row
+        Row({ space: 8 }) {
+          Row({ space: 5 }) {
+            Text(this.capturedFileUri.length > 0 ? '换一张图' : '添加图片')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(MemoraTheme.INK_PRIMARY)
+          }
+          .height(32)
+          .padding({ left: 13, right: 13 })
           .borderRadius(MemoraTheme.RADIUS_PILL)
-          .backgroundColor(this.isListeningVoice ? '#1E1B4B' : MemoraTheme.INK_PRIMARY)
-          .onTouch((event: TouchEvent) => {
-            if (event.type === TouchType.Down) {
-              this.onVoicePressDown();
-            } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-              this.onVoicePressUp();
+          .backgroundColor(MemoraTheme.BG_CARD)
+          .border({ width: 0.5, color: MemoraTheme.BORDER_STRONG })
+          .onClick(() => {
+            HapticFeedback.lightTap();
+            this.onPickPhoto();
+          })
+
+          Row({ space: 6 }) {
+            Column()
+              .width(6)
+              .height(6)
+              .borderRadius(3)
+              .backgroundColor(
+                this.captureLocation !== null ? MemoraTheme.ACCENT_MINT : MemoraTheme.INK_MUTED
+              )
+            Text(this.resolveLocationChipText())
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(
+                this.captureLocation !== null ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_SECONDARY
+              )
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 160 })
+          }
+          .height(32)
+          .padding({ left: 12, right: 12 })
+          .borderRadius(MemoraTheme.RADIUS_PILL)
+          .backgroundColor(
+            this.captureLocation !== null ? MemoraTheme.ACCENT_MINT_SOFT : MemoraTheme.BG_CARD
+          )
+          .border({
+            width: 0.5,
+            color: this.captureLocation !== null ? '#B7EAE4' : MemoraTheme.BORDER_STRONG,
+          })
+          .onClick(() => {
+            if (this.captureLocation === null) {
+              HapticFeedback.lightTap();
+              this.onBindCurrentGps();
             }
           })
 
-          Button('完成')
-            .width(84)
-            .height(50)
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(MemoraTheme.INK_PRIMARY)
-            .backgroundColor(MemoraTheme.BG_SUBTLE)
-            .borderRadius(MemoraTheme.RADIUS_PILL)
-            .onClick(() => {
-              this.onSave();
-            })
+          Blank()
         }
         .width('100%')
+
+        // Nearby Landmark Chips (when multiple EXIF POIs exist)
+        if (this.nearbyLandmarkChoices.length > 1) {
+          Scroll() {
+            Row({ space: 6 }) {
+              Text('地标').fontSize(11).fontColor(MemoraTheme.INK_MUTED)
+              ForEach(this.nearbyLandmarkChoices, (poiName: string) => {
+                Text(poiName)
+                  .fontSize(11.5)
+                  .fontWeight(
+                    this.captureLocation?.locationName === poiName ? FontWeight.Bold : FontWeight.Normal
+                  )
+                  .fontColor(
+                    this.captureLocation?.locationName === poiName
+                      ? MemoraTheme.INK_ON_DARK
+                      : MemoraTheme.INK_SECONDARY
+                  )
+                  .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                  .borderRadius(MemoraTheme.RADIUS_PILL)
+                  .backgroundColor(
+                    this.captureLocation?.locationName === poiName
+                      ? MemoraTheme.BG_OBSIDIAN
+                      : MemoraTheme.BG_CARD
+                  )
+                  .onClick(() => {
+                    HapticFeedback.lightTap();
+                    this.onSelectLandmark(poiName);
+                  })
+              }, (poiName: string) => poiName)
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
+        }
       }
       .width('100%')
-      .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+      .padding(16)
+      .borderRadius(20)
+      .backgroundColor(MemoraTheme.BG_CANVAS)
+      .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
+
+      // 4. Conditional AI Insight Card
+      if (this.isAiAnalyzing && this.aiDraft === null) {
+        Column({ space: 8 }) {
+          IBestSkeleton({
+            rows: 2,
+            animated: true,
+            loading: true,
+            radius: 8,
+          })
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(16)
+        .backgroundColor('#F8F7FF')
+        .border({ width: 0.8, color: '#E9E5FF' })
+      } else if (this.aiDraft !== null && !this.dismissAiGhost) {
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            IBestTag({
+              text: this.aiDraft.scenarioLabel,
+              round: true,
+              tagSize: 'small',
+              color: MemoraTheme.ACCENT_VIOLET_SOFT,
+              textColor: MemoraTheme.ACCENT_VIOLET,
+            })
+            Blank()
+            Text(this.isAiAnalyzing ? '分析中…' : this.aiDraft.sourceBadge)
+              .fontSize(10.5)
+              .fontColor(MemoraTheme.INK_MUTED)
+          }
+          .width('100%')
+
+          IBestSkeleton({
+            rows: 2,
+            animated: true,
+            loading: this.isAiAnalyzing,
+            radius: 6,
+          }) {
+            Text(this.aiDraft.suggestedNote)
+              .fontSize(12.5)
+              .fontColor(MemoraTheme.INK_SECONDARY)
+              .lineHeight(18)
+              .width('100%')
+          }
+
+          Row({ space: 8 }) {
+            if (this.captureVoiceText.trim().length === 0) {
+              Button('采纳建议')
+                .height(30)
+                .fontSize(11.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(MemoraTheme.INK_ON_DARK)
+                .backgroundColor(MemoraTheme.BG_OBSIDIAN)
+                .borderRadius(MemoraTheme.RADIUS_PILL)
+                .onClick(() => {
+                  HapticFeedback.lightTap();
+                  if (this.aiDraft !== null) {
+                    this.captureVoiceText = this.aiDraft.suggestedNote;
+                  }
+                })
+            }
+            Button('收起')
+              .height(30)
+              .fontSize(11.5)
+              .fontColor(MemoraTheme.INK_SECONDARY)
+              .backgroundColor(MemoraTheme.BG_CARD)
+              .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
+              .borderRadius(MemoraTheme.RADIUS_PILL)
+              .onClick(() => {
+                this.dismissAiGhost = true;
+              })
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(16)
+        .backgroundColor('#F8F7FF')
+        .border({ width: 0.8, color: '#E9E5FF' })
+      }
+
+      // 5. Clean Inline Options Section (No Double Box Clutter)
+      Column({ space: 12 }) {
+        Column({ space: 8 }) {
+          Text('归属空间')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(MemoraTheme.INK_SECONDARY)
+            .width('100%')
+
+          Scroll() {
+            Row({ space: 8 }) {
+              ForEach(this.spaces, (sp: SpaceItem) => {
+                Text(sp.spaceType === 'shared' ? `共享 · ${sp.name}` : sp.name)
+                  .fontSize(12.5)
+                  .fontWeight(this.isSpaceSelected(sp) ? FontWeight.Bold : FontWeight.Medium)
+                  .fontColor(
+                    this.isSpaceSelected(sp)
+                      ? MemoraTheme.INK_ON_DARK
+                      : MemoraTheme.INK_SECONDARY
+                  )
+                  .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                  .borderRadius(MemoraTheme.RADIUS_PILL)
+                  .backgroundColor(
+                    this.isSpaceSelected(sp) ? MemoraTheme.BG_OBSIDIAN : '#F3F1ED'
+                  )
+                  .onClick(() => {
+                    HapticFeedback.lightTap();
+                    this.captureSpaceId = sp.spaceId;
+                  })
+              }, (sp: SpaceItem) => sp.spaceId)
+            }
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
+        }
+        .width('100%')
+
+        Divider().color('#ECEAE4')
+
+        Row() {
+          Column({ space: 2 }) {
+            Text('仅存本机')
+              .fontSize(13.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(MemoraTheme.INK_PRIMARY)
+            Text('不上传云端，不发送给外部模型')
+              .fontSize(11)
+              .fontColor(MemoraTheme.INK_MUTED)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          IBestSwitch({
+            value: this.captureLocalOnly,
+            activeColor: MemoraTheme.BG_OBSIDIAN,
+            inactiveColor: MemoraTheme.BORDER_STRONG,
+            switchSize: 22,
+            onChange: (val: boolean | string | number) => {
+              this.captureLocalOnly = val === true;
+            },
+          })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .padding({ left: 2, right: 2, top: 2, bottom: 2 })
+
+      // 6. Sleek Obsidian Press-and-Hold Voice Orb Bar
+      Row({ space: 10 }) {
+        FluidPlasmaOrb({
+          orbId: 'capture_orb',
+          orbState: this.isListeningVoice ? 'save' : 'idle',
+          orbSize: 44,
+          showRipples: false,
+          darkBackdrop: true,
+        })
+
+        if (this.isListeningVoice) {
+          SiriVoiceWaveIndicator({ wavePhase: this.wavePhase, intent: 'save' })
+          Text(
+            this.voiceLiveInterim.length > 0 ? this.voiceLiveInterim : '松开填入备注…'
+          )
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(MemoraTheme.INK_ON_DARK)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: 180 })
+        } else {
+          Text('按住说话 · 松开即填入')
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(MemoraTheme.INK_ON_DARK)
+        }
+      }
+      .width('100%')
+      .height(54)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(MemoraTheme.RADIUS_PILL)
+      .backgroundColor(this.isListeningVoice ? '#1E1B4B' : MemoraTheme.BG_OBSIDIAN)
+      .shadow({ radius: 16, color: '#2612131A', offsetX: 0, offsetY: 6 })
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) {
+          this.onVoicePressDown();
+        } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+          this.onVoicePressUp();
+        }
+      })
     }
+    .width('100%')
+    .padding({ left: 24, right: 24, top: 10, bottom: 34 })
     .backgroundColor(MemoraTheme.BG_CARD)
   }
 }

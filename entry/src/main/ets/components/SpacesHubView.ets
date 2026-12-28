@@ -1,12 +1,13 @@
-import { AppConfig } from '../config/AppConfig';
+import { IBestCell, IBestCellGroup, IBestTag } from '@ibestservices/ibest-ui';
 import { MemoryCard, SpaceItem } from '../model/MemoraModels';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import { LocalMemoryRepository } from '../services/storage/LocalMemoryRepository';
 import { MemoraTheme } from '../theme/MemoraTheme';
 
 /**
- * Bottom Tab 2: 「空间」— Flagship Spaces Album & Security Hub.
- * Extracted into a dedicated component for clean MVVM separation and fast rendering.
+ * Bottom Tab 2: 「空间」— Editorial Spaces Album & Security Hub.
+ * Warm alabaster surfaces, circular monogram avatar, corner-aligned overlay pills,
+ * and generous dock scroll clearance.
  */
 @Component
 export struct SpacesHubView {
@@ -81,54 +82,120 @@ export struct SpacesHubView {
   }
 
   @Builder
+  private GeometricEmblem(isShared: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width(42)
+        .height(42)
+        .borderRadius(21)
+        .backgroundColor(isShared ? '#260D9488' : '#14141812')
+        .border({
+          width: 1,
+          color: isShared ? '#380D9488' : '#1F141418',
+        })
+      if (isShared) {
+        Row() {
+          Column()
+            .width(12)
+            .height(12)
+            .borderRadius(6)
+            .backgroundColor('#0D9488')
+            .opacity(0.65)
+          Column()
+            .width(12)
+            .height(12)
+            .borderRadius(6)
+            .backgroundColor('#2DD4BF')
+            .opacity(0.8)
+            .margin({ left: -5 })
+        }
+      } else {
+        Column()
+          .width(12)
+          .height(12)
+          .borderRadius(4)
+          .rotate({ angle: 45 })
+          .backgroundColor('#575B66')
+          .opacity(0.55)
+      }
+    }
+    .width(48)
+    .height(48)
+  }
+
+  @Builder
   private SpaceAlbumCard(sp: SpaceItem) {
     Column() {
       Stack({ alignContent: Alignment.TopStart }) {
         if (this.hasSpaceCoverImage(sp)) {
           Image(this.resolveSpaceCoverImage(sp))
             .width('100%')
-            .height(106)
+            .height(108)
             .objectFit(ImageFit.Cover)
+          Column()
+            .width('100%')
+            .height(50)
+            .position({ x: 0, y: 58 })
+            .linearGradient({
+              angle: 180,
+              colors: [['#00000000', 0.0], ['#6612131A', 1.0]],
+            })
         } else {
           Column() {
-            Text(sp.name.slice(0, 2))
-              .fontSize(32)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(sp.spaceType === 'shared' ? '#0D9488' : '#3F434D')
-              .opacity(0.28)
+            this.GeometricEmblem(sp.spaceType === 'shared')
           }
           .width('100%')
-          .height(106)
-          .backgroundColor(sp.spaceType === 'shared' ? '#E6F7F5' : '#ECEEF3')
+          .height(108)
+          .linearGradient({
+            angle: 140,
+            colors: sp.spaceType === 'shared'
+              ? [['#E2F5F2', 0.0], ['#F3FAF9', 1.0]]
+              : [['#ECE8E1', 0.0], ['#F6F4F0', 1.0]],
+          })
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center)
         }
 
-        Text(sp.spaceType === 'shared' ? `共享 · ${sp.memberCount}人` : '个人空间')
-          .fontSize(10.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(MemoraTheme.INK_ON_DARK)
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .borderRadius(MemoraTheme.RADIUS_PILL)
-          .backgroundColor(sp.spaceType === 'shared' ? '#B3009E90' : MemoraTheme.BG_DARK_GLASS)
-          .margin({ left: 8, top: 8 })
+        // Corner-aligned overlay pills (zero hardcoded percentage coordinates)
+        Column() {
+          Row() {
+            Text(sp.spaceType === 'shared' ? `共享 · ${sp.memberCount}人` : '个人')
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(MemoraTheme.INK_ON_DARK)
+              .padding({ left: 8, right: 8, top: 3.5, bottom: 3.5 })
+              .borderRadius(MemoraTheme.RADIUS_PILL)
+              .backgroundColor(sp.spaceType === 'shared' ? '#B30D9488' : '#8012131A')
+              .backgroundBlurStyle(BlurStyle.Thin)
+            Blank()
+          }
+          .width('100%')
 
-        Text(`${LocalMemoryRepository.getInstance().getSpaceMemoryCount(sp.spaceId)} 条`)
-          .fontSize(10.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(MemoraTheme.INK_ON_DARK)
-          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-          .borderRadius(MemoraTheme.RADIUS_PILL)
-          .backgroundColor(MemoraTheme.BG_DARK_GLASS)
-          .position({ x: '64%', y: 78 })
+          Row() {
+            Blank()
+            Text(`${LocalMemoryRepository.getInstance().getSpaceMemoryCount(sp.spaceId)} 条`)
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(MemoraTheme.INK_ON_DARK)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .borderRadius(MemoraTheme.RADIUS_PILL)
+              .backgroundColor('#8012131A')
+              .backgroundBlurStyle(BlurStyle.Thin)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .height(108)
+        .padding(8)
+        .justifyContent(FlexAlign.SpaceBetween)
       }
       .width('100%')
-      .height(106)
+      .height(108)
       .clip(true)
 
       Column({ space: 8 }) {
         Text(sp.name)
-          .fontSize(15)
+          .fontSize(14.5)
           .fontWeight(FontWeight.Bold)
           .fontColor(MemoraTheme.INK_PRIMARY)
           .maxLines(1)
@@ -195,9 +262,10 @@ export struct SpacesHubView {
       .padding({ left: 12, right: 12, top: 10, bottom: 12 })
     }
     .width('100%')
-    .borderRadius(16)
+    .borderRadius(MemoraTheme.RADIUS_CARD)
     .backgroundColor(MemoraTheme.BG_CARD)
     .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
+    .shadow({ radius: 14, color: MemoraTheme.SHADOW_CARD, offsetX: 0, offsetY: 5 })
     .clip(true)
     .stateStyles({
       normal: {
@@ -216,18 +284,33 @@ export struct SpacesHubView {
 
   build() {
     Column() {
-      Row() {
+      // Clean Editorial Header
+      Row({ space: 8 }) {
         Text('空间')
-          .fontSize(22)
+          .fontSize(24)
           .fontWeight(FontWeight.Bold)
           .fontColor(MemoraTheme.INK_PRIMARY)
         Blank()
-        Button('+ 新建 / 加入')
+        Button('加入')
           .height(34)
+          .padding({ left: 14, right: 14 })
           .fontSize(12.5)
           .fontWeight(FontWeight.Medium)
+          .fontColor(MemoraTheme.INK_PRIMARY)
+          .backgroundColor(MemoraTheme.BG_CARD)
+          .border({ width: 0.6, color: MemoraTheme.BORDER_STRONG })
+          .borderRadius(MemoraTheme.RADIUS_PILL)
+          .onClick(() => {
+            HapticFeedback.lightTap();
+            this.onOpenCreateSpace('join');
+          })
+        Button('+ 新建')
+          .height(34)
+          .padding({ left: 14, right: 14 })
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Bold)
           .fontColor(MemoraTheme.INK_ON_DARK)
-          .backgroundColor(MemoraTheme.INK_PRIMARY)
+          .backgroundColor(MemoraTheme.BG_OBSIDIAN)
           .borderRadius(MemoraTheme.RADIUS_PILL)
           .onClick(() => {
             HapticFeedback.lightTap();
@@ -240,32 +323,40 @@ export struct SpacesHubView {
 
       Scroll() {
         Column({ space: 18 }) {
-          // Profile & Cloud Sync Hero Card
+          // Account & Sync Hero Card
           Column({ space: 16 }) {
             Row({ space: 14 }) {
               Stack({ alignContent: Alignment.BottomEnd }) {
-                Image($r('app.media.app_icon'))
-                  .width(54)
-                  .height(54)
-                  .borderRadius(16)
-                  .objectFit(ImageFit.Cover)
+                Column() {
+                  Text('拾')
+                    .fontSize(20)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(MemoraTheme.INK_ON_DARK)
+                }
+                .width(48)
+                .height(48)
+                .borderRadius(24)
+                .backgroundColor(MemoraTheme.BG_OBSIDIAN)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(HorizontalAlign.Center)
+
                 Column()
-                  .width(14)
-                  .height(14)
-                  .borderRadius(7)
+                  .width(12)
+                  .height(12)
+                  .borderRadius(6)
                   .backgroundColor(this.isLoggedIn ? MemoraTheme.ACCENT_MINT : '#CBD5E1')
-                  .border({ width: 2.5, color: MemoraTheme.BG_CARD })
+                  .border({ width: 2, color: MemoraTheme.BG_CARD })
               }
 
-              Column({ space: 4 }) {
+              Column({ space: 3 }) {
                 Text(this.isLoggedIn ? '拾忆云端账户' : '本机体验模式')
-                  .fontSize(17)
+                  .fontSize(16.5)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(MemoraTheme.INK_PRIMARY)
                 Text(
                   this.isLoggedIn
-                    ? `AWS Aurora DSQL · ${AppConfig.AWS_REGION} 实时同步`
-                    : '登录同步共享空间、多端备份与位置推送'
+                    ? '已开启多端云同步'
+                    : '登录开启多端备份与共享空间'
                 )
                   .fontSize(12)
                   .fontColor(MemoraTheme.INK_MUTED)
@@ -276,11 +367,12 @@ export struct SpacesHubView {
               .layoutWeight(1)
 
               Button(this.isLoggedIn ? '账号 ›' : '去登录')
-                .height(34)
-                .fontSize(12.5)
+                .height(32)
+                .padding({ left: 14, right: 14 })
+                .fontSize(12)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.isLoggedIn ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_ON_DARK)
-                .backgroundColor(this.isLoggedIn ? MemoraTheme.BG_SUBTLE : MemoraTheme.INK_PRIMARY)
+                .backgroundColor(this.isLoggedIn ? MemoraTheme.BG_SUBTLE : MemoraTheme.BG_OBSIDIAN)
                 .borderRadius(MemoraTheme.RADIUS_PILL)
                 .onClick(() => {
                   HapticFeedback.lightTap();
@@ -295,7 +387,7 @@ export struct SpacesHubView {
             Row() {
               Column({ space: 3 }) {
                 Text(`${this.activeMemoryCount}`)
-                  .fontSize(20)
+                  .fontSize(21)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(MemoraTheme.INK_PRIMARY)
                 Text('有效记忆')
@@ -312,7 +404,7 @@ export struct SpacesHubView {
 
               Column({ space: 3 }) {
                 Text(`${this.spaces.length}`)
-                  .fontSize(20)
+                  .fontSize(21)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(MemoraTheme.INK_PRIMARY)
                 Text('协作空间')
@@ -325,7 +417,7 @@ export struct SpacesHubView {
 
               Column({ space: 3 }) {
                 Text(`${this.locatedMemoryCount}`)
-                  .fontSize(20)
+                  .fontSize(21)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(MemoraTheme.ACCENT_MINT)
                 Text('已关联地点')
@@ -342,25 +434,22 @@ export struct SpacesHubView {
           }
           .width('100%')
           .padding(16)
-          .borderRadius(18)
+          .borderRadius(20)
           .backgroundColor(MemoraTheme.BG_CARD)
           .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
+          .shadow({ radius: 12, color: MemoraTheme.SHADOW_CARD, offsetX: 0, offsetY: 4 })
 
           // Visual Spaces Album 2-Column Grid
           Column({ space: 12 }) {
             Row() {
-              Text('我的空间专辑')
+              Text('我的空间')
                 .fontSize(16)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(MemoraTheme.INK_PRIMARY)
               Blank()
-              Text('邀请码加入 ›')
-                .fontSize(12.5)
-                .fontColor(MemoraTheme.INK_SECONDARY)
-                .onClick(() => {
-                  HapticFeedback.lightTap();
-                  this.onOpenCreateSpace('join');
-                })
+              Text(`${this.spaces.length} 个空间`)
+                .fontSize(12)
+                .fontColor(MemoraTheme.INK_MUTED)
             }
             .width('100%')
 
@@ -379,20 +468,20 @@ export struct SpacesHubView {
 
                 Column({ space: 6 }) {
                   Text('+')
-                    .fontSize(26)
+                    .fontSize(24)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(MemoraTheme.INK_SECONDARY)
-                  Text('新建共享空间')
+                  Text('新建空间')
                     .fontSize(13)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(MemoraTheme.INK_SECONDARY)
-                  Text('和家人朋友一起存')
+                  Text('与家人朋友共享')
                     .fontSize(11)
                     .fontColor(MemoraTheme.INK_MUTED)
                 }
                 .width('100%')
-                .height(166)
-                .borderRadius(16)
+                .height(172)
+                .borderRadius(MemoraTheme.RADIUS_CARD)
                 .backgroundColor(MemoraTheme.BG_CARD)
                 .border({ width: 1, style: BorderStyle.Dashed, color: MemoraTheme.BORDER_STRONG })
                 .justifyContent(FlexAlign.Center)
@@ -409,149 +498,84 @@ export struct SpacesHubView {
           }
           .width('100%')
 
-          // Clean Grouped Settings Card
-          Column({ space: 8 }) {
-            Text('安全与智能能力')
+          // Clean Grouped Settings Card (IBestCellGroup + single-line titles)
+          Column({ space: 10 }) {
+            Text('安全与能力')
               .fontSize(14)
               .fontWeight(FontWeight.Bold)
               .fontColor(MemoraTheme.INK_SECONDARY)
               .width('100%')
 
-            Column() {
-              Row({ space: 12 }) {
-                Column() {
-                  Text('密')
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(MemoraTheme.INK_PRIMARY)
-                }
-                .width(34)
-                .height(34)
-                .borderRadius(10)
-                .backgroundColor(MemoraTheme.BG_SUBTLE)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-
-                Column({ space: 2 }) {
-                  Text('本地私密舱')
-                    .fontSize(14.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(MemoraTheme.INK_PRIMARY)
-                  Text('身份证、验证码仅存本机，绝不上云')
-                    .fontSize(11.5)
-                    .fontColor(MemoraTheme.INK_MUTED)
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-
-                Text(`${this.privateMemoryCount} 条 ›`)
-                  .fontSize(12.5)
-                  .fontColor(MemoraTheme.INK_MUTED)
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 14, bottom: 14 })
-              .onClick(() => {
-                HapticFeedback.lightTap();
-                this.onJumpToFilter('private');
+            IBestCellGroup({
+              inset: true,
+              radius: MemoraTheme.RADIUS_CARD,
+              hasBorder: false,
+              outerMargin: 0,
+            }) {
+              IBestCell({
+                title: '本地私密舱',
+                label: '身份证、验证码仅存本机',
+                value: `${this.privateMemoryCount} 条`,
+                isLink: true,
+                center: true,
+                onCellClick: () => {
+                  HapticFeedback.lightTap();
+                  this.onJumpToFilter('private');
+                },
               })
 
-              Divider().color(MemoraTheme.BORDER_HAIRLINE).margin({ left: 60 })
-
-              Row({ space: 12 }) {
-                Column() {
-                  Text('AI')
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(MemoraTheme.ACCENT_MINT)
-                }
-                .width(34)
-                .height(34)
-                .borderRadius(10)
-                .backgroundColor(MemoraTheme.ACCENT_MINT_SOFT)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-
-                Column({ space: 2 }) {
-                  Text('AI 理解与自带 Key (BYOK)')
-                    .fontSize(14.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(MemoraTheme.INK_PRIMARY)
-                  Text(
-                    this.hasSavedByokKey
-                      ? `已加密存储 · ${this.byokModelName}`
-                      : '多模态 6 级免费容灾中（Qwen3.8 / GLM-4V）'
-                  )
-                    .fontSize(11.5)
-                    .fontColor(MemoraTheme.INK_MUTED)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-
-                Text(this.hasSavedByokKey ? '已配置 ›' : '配置 ›')
-                  .fontSize(12.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.hasSavedByokKey ? MemoraTheme.ACCENT_MINT : MemoraTheme.INK_SECONDARY)
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 14, bottom: 14 })
-              .onClick(() => {
-                HapticFeedback.lightTap();
-                this.onOpenByokSheet();
+              IBestCell({
+                title: 'AI 模型 (BYOK)',
+                label: this.hasSavedByokKey
+                  ? `已启用 · ${this.byokModelName}`
+                  : '免费多模态通道运行中',
+                value: this.hasSavedByokKey ? '已配置' : '配置',
+                isLink: true,
+                center: true,
+                onCellClick: () => {
+                  HapticFeedback.lightTap();
+                  this.onOpenByokSheet();
+                },
               })
 
-              Divider().color(MemoraTheme.BORDER_HAIRLINE).margin({ left: 60 })
+              IBestCell({
+                title: '位置与商圈感知',
+                label: this.currentGpsLabel,
+                value: '刷新',
+                isLink: true,
+                center: true,
+                hasBorder: false,
+                onCellClick: () => {
+                  HapticFeedback.lightTap();
+                  this.onRefreshGps();
+                },
+              })
+            }
 
-              Row({ space: 12 }) {
-                Column() {
-                  Text('位')
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(MemoraTheme.ACCENT_BLUE)
-                }
-                .width(34)
-                .height(34)
-                .borderRadius(10)
-                .backgroundColor(MemoraTheme.ACCENT_BLUE_SOFT)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-
-                Column({ space: 2 }) {
-                  Text('照片 EXIF 景点与商圈围栏')
-                    .fontSize(14.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(MemoraTheme.INK_PRIMARY)
-                  Text(`当前感知：${this.currentGpsLabel}（点此刷新）`)
-                    .fontSize(11.5)
-                    .fontColor(MemoraTheme.INK_MUTED)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-
-                Text('刷新 ›')
-                  .fontSize(12.5)
-                  .fontColor(MemoraTheme.INK_SECONDARY)
-              }
-              .width('100%')
-              .padding({ left: 14, right: 14, top: 14, bottom: 14 })
-              .onClick(() => {
-                HapticFeedback.lightTap();
-                this.onRefreshGps();
+            Row({ space: 6 }) {
+              IBestTag({
+                text: this.isLoggedIn ? '云同步已连接' : '本地离线模式',
+                round: true,
+                tagSize: 'small',
+                color: this.isLoggedIn ? MemoraTheme.ACCENT_MINT_SOFT : MemoraTheme.BG_SUBTLE,
+                textColor: this.isLoggedIn ? MemoraTheme.ACCENT_MINT : MemoraTheme.INK_SECONDARY,
+              })
+              IBestTag({
+                text: this.hasSavedByokKey ? 'BYOK 已启用' : '免费容灾通道',
+                round: true,
+                tagSize: 'small',
+                color: MemoraTheme.ACCENT_VIOLET_SOFT,
+                textColor: MemoraTheme.ACCENT_VIOLET,
               })
             }
             .width('100%')
-            .borderRadius(16)
-            .backgroundColor(MemoraTheme.BG_CARD)
-            .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
           }
           .width('100%')
         }
-        .padding({ left: 16, right: 16, top: 4, bottom: 28 })
+        .padding({ left: 16, right: 16, top: 6, bottom: 124 })
       }
       .layoutWeight(1)
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
     }
     .width('100%')

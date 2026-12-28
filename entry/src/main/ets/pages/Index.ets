@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
-import { promptAction, router } from '@kit.ArkUI';
+import { curves, promptAction, router } from '@kit.ArkUI';
+import { IBestEmpty } from '@ibestservices/ibest-ui';
 import { CaptureSheetView } from '../components/CaptureSheetView';
+import { FluidPlasmaOrb } from '../components/FluidPlasmaOrb';
 import {
   AccountLoginModal,
   ByokConfigModal,
@@ -283,7 +285,8 @@ struct Index {
     if (this.searchQuery.trim().length > 0) {
       const smartAns: SmartSearchAnswer | null = ContextEngineService.smartSearchMemories(
         this.searchQuery,
-        repo.getMemories()
+        repo.getMemories(),
+        repo.getFrecencyMap()
       );
       this.smartSearchAnswer = smartAns;
       feedList = smartAns !== null
@@ -453,6 +456,7 @@ struct Index {
     recallQuery: string = '',
     recallPeerIds: string[] = []
   ): void {
+    LocalMemoryRepository.getInstance().recordMemoryOpen(card.memoryId);
     router.pushUrl({
       url: 'pages/MemoryDetailPage',
       params: {
@@ -615,7 +619,15 @@ struct Index {
     this.globalOrbIntent = intent;
 
     if (intent === 'ask') {
-      let ans: SmartSearchAnswer | null = null;
+      // Stage 1: Instant local lexical + filter + Pinyin + Frecency recall
+      const localAns: SmartSearchAnswer | null = ContextEngineService.smartSearchMemories(
+        spokenText,
+        allMemories,
+        repo.getFrecencyMap()
+      );
+      let ans: SmartSearchAnswer | null = localAns;
+
+      // Stage 2: Stable merge of cloud semantic hits (never reorders local lexical hits)
       if (aiMatchedIds.length > 0) {
         const aiCands: ScoredRecallCandidate[] = [];
         for (let i: number = 0; i < aiMatchedIds.length; i++) {
@@ -625,23 +637,39 @@ struct Index {
               card: found,
               score: 20 - i * 3,
               matchPercent: Math.max(70, 98 - i * 8),
+              matchSource: 'AI 语义召回',
+              matchedExcerpt: found.userNote.length > 0 ? found.userNote : found.title,
+              isSemantic: true,
             };
             aiCands.push(c);
           }
         }
         if (aiCands.length > 0) {
-          ans = {
-            headline: `AI 语义召回：《${aiCands[0].card.title}》`,
-            detail: aiDirectAnswer ?? `为你从记忆库中找到 ${aiCands.length} 条最相关记录。`,
-            matchedCards: aiCands.map((c: ScoredRecallCandidate) => c.card),
-            candidates: aiCands,
-            isHighConfidence: aiCands.length === 1,
-          };
+          if (localAns !== null && localAns.candidates.length > 0) {
+            const mergedCands: ScoredRecallCandidate[] = ContextEngineService.mergeRecallCandidates(
+              localAns.candidates,
+              aiCands,
+              8
+            );
+            ans = {
+              headline: localAns.headline,
+              detail: aiDirectAnswer ?? localAns.detail,
+              matchedCards: mergedCands.map((c: ScoredRecallCandidate) => c.card),
+              candidates: mergedCands,
+              isHighConfidence: localAns.isHighConfidence,
+              activeFilters: localAns.activeFilters,
+            };
+          } else {
+            ans = {
+              headline: `AI 语义召回：《${aiCands[0].card.title}》`,
+              detail: aiDirectAnswer ?? `为你从记忆库中找到 ${aiCands.length} 条最相关记录。`,
+              matchedCards: aiCands.map((c: ScoredRecallCandidate) => c.card),
+              candidates: aiCands,
+              isHighConfidence: aiCands.length === 1,
+              activeFilters: [],
+            };
+          }
         }
-      }
-
-      if (ans === null) {
-        ans = ContextEngineService.smartSearchMemories(spokenText, allMemories);
       }
 
       this.isGlobalOrbProcessing = false;
@@ -1469,6 +1497,75 @@ struct Index {
     })
   }
 
+  private resolveGlobalOrbVisualState(): string {
+    if (this.isGlobalOrbProcessing) {
+      return 'thinking';
+    }
+    if (this.isGlobalOrbListening) {
+      return this.globalOrbIntent === 'save' ? 'save' : 'ask';
+    }
+    return 'idle';
+  }
+
+  @Builder
+  private DockStackedIcon(active: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width(15)
+        .height(11)
+        .borderRadius(3)
+        .border({ width: 1.5, color: active ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED })
+        .translate({ x: 2, y: -2.5 })
+      Column()
+        .width(15)
+        .height(11)
+        .borderRadius(3)
+        .backgroundColor(active ? MemoraTheme.INK_PRIMARY : MemoraTheme.BG_CARD)
+        .border({ width: 1.5, color: active ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED })
+        .translate({ x: -1.5, y: 1.5 })
+    }
+    .width(22)
+    .height(20)
+  }
+
+  @Builder
+  private DockSpacesIcon(active: boolean) {
+    Column({ space: 2.5 }) {
+      Row({ space: 2.5 }) {
+        Column()
+          .width(7.5)
+          .height(7.5)
+          .borderRadius(2.5)
+          .backgroundColor(active ? MemoraTheme.INK_PRIMARY : Color.Transparent)
+          .border({ width: 1.5, color: active ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED })
+        Column()
+          .width(7.5)
+          .height(7.5)
+          .borderRadius(2.5)
+          .backgroundColor(active ? MemoraTheme.ACCENT_MINT : Color.Transparent)
+          .border({ width: 1.5, color: active ? MemoraTheme.ACCENT_MINT : MemoraTheme.INK_MUTED })
+      }
+      Row({ space: 2.5 }) {
+        Column()
+          .width(7.5)
+          .height(7.5)
+          .borderRadius(2.5)
+          .backgroundColor(active ? MemoraTheme.INK_PRIMARY : Color.Transparent)
+          .border({ width: 1.5, color: active ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED })
+        Column()
+          .width(7.5)
+          .height(7.5)
+          .borderRadius(2.5)
+          .backgroundColor(active ? MemoraTheme.INK_PRIMARY : Color.Transparent)
+          .border({ width: 1.5, color: active ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED })
+      }
+    }
+    .width(22)
+    .height(20)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
   @Builder
   private FeedMasonryTabContent() {
     Column() {
@@ -1504,13 +1601,22 @@ struct Index {
           ForEach(FILTER_PILLS, (pill: FilterPillItem) => {
             Text(pill.label)
               .fontSize(12.5)
-              .fontWeight(this.activeFilter === pill.key ? FontWeight.Bold : FontWeight.Normal)
+              .fontWeight(this.activeFilter === pill.key ? FontWeight.Bold : FontWeight.Medium)
               .fontColor(this.activeFilter === pill.key ? MemoraTheme.INK_ON_DARK : MemoraTheme.INK_SECONDARY)
-              .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+              .padding({ left: 15, right: 15, top: 7, bottom: 7 })
               .borderRadius(MemoraTheme.RADIUS_PILL)
-              .backgroundColor(this.activeFilter === pill.key ? MemoraTheme.INK_PRIMARY : MemoraTheme.BG_CARD)
-              .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
-              .animation({ duration: 160, curve: Curve.EaseOut })
+              .backgroundColor(this.activeFilter === pill.key ? MemoraTheme.BG_OBSIDIAN : MemoraTheme.BG_CARD)
+              .border({
+                width: 0.5,
+                color: this.activeFilter === pill.key ? MemoraTheme.BG_OBSIDIAN : MemoraTheme.BORDER_HAIRLINE,
+              })
+              .shadow({
+                radius: this.activeFilter === pill.key ? 12 : 6,
+                color: this.activeFilter === pill.key ? '#2412131A' : '#0812131A',
+                offsetX: 0,
+                offsetY: 3,
+              })
+              .animation({ curve: curves.springMotion(0.32, 0.78) })
               .onClick(() => {
                 HapticFeedback.lightTap();
                 this.activeFilter = pill.key;
@@ -1518,7 +1624,7 @@ struct Index {
               })
           }, (pill: FilterPillItem) => pill.key)
         }
-        .padding({ left: 14, right: 14 })
+        .padding({ left: MemoraTheme.PAGE_PADDING, right: MemoraTheme.PAGE_PADDING })
       }
       .scrollable(ScrollDirection.Horizontal)
       .scrollBar(BarState.Off)
@@ -1553,6 +1659,19 @@ struct Index {
                 .fontColor(MemoraTheme.INK_SECONDARY)
                 .lineHeight(18)
                 .width('100%')
+              if (this.smartSearchAnswer.activeFilters.length > 0) {
+                Row({ space: 6 }) {
+                  ForEach(this.smartSearchAnswer.activeFilters, (tag: string) => {
+                    Text(tag)
+                      .fontSize(10.5)
+                      .fontColor(MemoraTheme.ACCENT_VIOLET)
+                      .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                      .borderRadius(MemoraTheme.RADIUS_PILL)
+                      .backgroundColor(MemoraTheme.ACCENT_VIOLET_SOFT)
+                  }, (tag: string) => tag)
+                }
+                .width('100%')
+              }
             }
             .width('100%')
             .padding(14)
@@ -1585,14 +1704,20 @@ struct Index {
 
           if (this.leftMemories.length === 0 && this.rightMemories.length === 0) {
             Column({ space: 10 }) {
-              Text('当前筛选下还没有记忆')
-                .fontSize(14)
-                .fontColor(MemoraTheme.INK_SECONDARY)
+              IBestEmpty({
+                description: this.searchQuery.trim().length > 0
+                  ? '没有找到匹配的记忆，试试拼音或放宽筛选'
+                  : '当前筛选下还没有记忆',
+                descriptionColor: MemoraTheme.INK_SECONDARY,
+                emptyImage: this.searchQuery.trim().length > 0 ? 'search' : 'default',
+                imageSize: 120,
+              })
               Button('看全部记忆')
-                .height(36)
+                .height(38)
                 .fontSize(13)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(MemoraTheme.INK_ON_DARK)
-                .backgroundColor(MemoraTheme.INK_PRIMARY)
+                .backgroundColor(MemoraTheme.BG_OBSIDIAN)
                 .borderRadius(MemoraTheme.RADIUS_PILL)
                 .onClick(() => {
                   HapticFeedback.lightTap();
@@ -1604,7 +1729,7 @@ struct Index {
                 })
             }
             .width('100%')
-            .padding({ top: 72 })
+            .padding({ top: 44 })
             .alignItems(HorizontalAlign.Center)
           } else {
             Row({ space: MemoraTheme.GRID_GAP }) {
@@ -1613,7 +1738,7 @@ struct Index {
                   MemoryCardView({
                     card,
                     onCardClick: (c: MemoryCard) => {
-                      this.openDetail(c, null);
+                      this.openDetail(c, null, this.searchQuery.trim());
                     },
                   })
                 }, (card: MemoryCard) => `${card.memoryId}_${card.syncVersion}`)
@@ -1625,7 +1750,7 @@ struct Index {
                   MemoryCardView({
                     card,
                     onCardClick: (c: MemoryCard) => {
-                      this.openDetail(c, null);
+                      this.openDetail(c, null, this.searchQuery.trim());
                     },
                   })
                 }, (card: MemoryCard) => `${card.memoryId}_${card.syncVersion}`)
@@ -1636,9 +1761,10 @@ struct Index {
             .alignItems(VerticalAlign.Top)
           }
         }
-        .padding({ left: MemoraTheme.PAGE_PADDING, right: MemoraTheme.PAGE_PADDING, bottom: 20 })
+        .padding({ left: MemoraTheme.PAGE_PADDING, right: MemoraTheme.PAGE_PADDING, bottom: MemoraTheme.DOCK_BOTTOM_CLEARANCE })
       }
       .layoutWeight(1)
+      .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
     }
     .width('100%')
@@ -1792,11 +1918,16 @@ struct Index {
               .justifyContent(FlexAlign.Center)
 
               Button(this.showSearchBar ? '收起' : '问搜')
-                .height(32)
-                .fontSize(13)
+                .height(34)
+                .fontSize(12.5)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(MemoraTheme.INK_PRIMARY)
-                .backgroundColor(this.showSearchBar ? MemoraTheme.BG_SUBTLE : Color.Transparent)
+                .fontColor(this.showSearchBar ? MemoraTheme.INK_ON_DARK : MemoraTheme.INK_PRIMARY)
+                .backgroundColor(this.showSearchBar ? MemoraTheme.BG_OBSIDIAN : MemoraTheme.BG_CARD)
+                .border({
+                  width: 0.5,
+                  color: this.showSearchBar ? MemoraTheme.BG_OBSIDIAN : MemoraTheme.BORDER_HAIRLINE,
+                })
+                .shadow({ radius: 10, color: '#0C12131A', offsetX: 0, offsetY: 3 })
                 .borderRadius(MemoraTheme.RADIUS_PILL)
                 .onClick(() => {
                   HapticFeedback.lightTap();
@@ -1811,21 +1942,22 @@ struct Index {
                 })
             }
             .width('100%')
-            .padding({ left: 16, right: 12, top: 8, bottom: 4 })
+            .padding({ left: 16, right: 14, top: 10, bottom: 6 })
             .backgroundColor(MemoraTheme.BG_CANVAS)
 
             if (this.showSearchBar) {
               Column({ space: 8 }) {
                 TextInput({
-                  placeholder: '直接用人话问：杭州烧烤店叫什么 / 快到期的事 / 车停在哪…',
+                  placeholder: '用人话/拼音搜：xihu / 7d 烤肉 / 券:西湖 / 车停在哪…',
                   text: this.searchQuery,
                 })
-                  .height(42)
+                  .height(44)
                   .fontSize(14)
                   .backgroundColor(MemoraTheme.BG_CARD)
                   .borderRadius(MemoraTheme.RADIUS_PILL)
                   .padding({ left: 16, right: 16 })
-                  .border({ width: 0.5, color: MemoraTheme.BORDER_STRONG })
+                  .border({ width: 0.8, color: MemoraTheme.BORDER_STRONG })
+                  .shadow({ radius: 14, color: '#0F12131A', offsetX: 0, offsetY: 5 })
                   .onChange((val: string) => {
                     this.searchQuery = val;
                     this.refreshFeed();
@@ -1865,8 +1997,8 @@ struct Index {
                 NowRadarView({
                   currentDistrict: this.currentDistrict,
                   currentGpsLabel: this.currentGpsLabel,
-                  urgentMemories: this.nowUrgentMemories,
-                  nearbyMemories: this.nowNearbyMemories,
+                  urgentMemories: $nowUrgentMemories,
+                  nearbyMemories: $nowNearbyMemories,
                   onOpenDetail: (card: MemoryCard) => {
                     this.openDetail(card, null);
                   },
@@ -1885,8 +2017,8 @@ struct Index {
 
               TabContent() {
                 SharedStreamView({
-                  sharedSpaces: this.sharedSpaces,
-                  sharedMemories: this.sharedMemories,
+                  sharedSpaces: $sharedSpaces,
+                  sharedMemories: $sharedMemories,
                   selectedSharedSpaceId: this.selectedSharedSpaceId,
                   onSelectSharedSpace: (spId: string) => {
                     this.selectedSharedSpaceId = spId;
@@ -2001,158 +2133,151 @@ struct Index {
             .width(1)
             .height(0)
             .bindSheet($$this.showCreateJoinSheet, this.CreateJoinSheetWrapper(), {
-              detents: [SheetSize.MEDIUM],
+              detents: [SheetSize.FIT_CONTENT],
               preferType: SheetType.BOTTOM,
               showClose: false,
               backgroundColor: MemoraTheme.BG_CARD,
-              dragBar: true,
+              dragBar: false,
             })
           Blank()
             .width(1)
             .height(0)
             .bindSheet($$this.showAccountSheet, this.AccountSheetWrapper(), {
-              detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+              detents: [SheetSize.FIT_CONTENT],
               preferType: SheetType.BOTTOM,
               showClose: false,
               backgroundColor: MemoraTheme.BG_CARD,
-              dragBar: true,
+              dragBar: false,
             })
           Blank()
             .width(1)
             .height(0)
             .bindSheet($$this.showByokSheet, this.ByokSheetWrapper(), {
-              detents: [SheetSize.MEDIUM],
+              detents: [SheetSize.FIT_CONTENT],
               preferType: SheetType.BOTTOM,
               showClose: false,
               backgroundColor: MemoraTheme.BG_CARD,
-              dragBar: true,
+              dragBar: false,
             })
         }
         .height(0)
-
-        // Flagship Minimal 3-Item Bottom Navigation Bar (拾忆 | ✦ Siri Orb | 空间)
-        Row() {
-          Column({ space: 3 }) {
-            Text('拾忆')
-              .fontSize(14)
-              .fontWeight(this.activeBottomTab === 'home' ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.activeBottomTab === 'home' ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
-            Column()
-              .width(this.activeBottomTab === 'home' ? 16 : 0)
-              .height(2.5)
-              .borderRadius(2)
-              .backgroundColor(MemoraTheme.INK_PRIMARY)
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Center)
-          .onClick(() => {
-            HapticFeedback.tabSwitch();
-            if (this.activeBottomTab === 'home') {
-              this.selectedSpaceFilterId = '';
-              this.selectedSpaceFilterName = '';
-              this.activeFilter = 'all';
-              this.switchTopTab(1);
-              this.refreshFeed();
-            } else {
-              this.activeBottomTab = 'home';
-            }
-          })
-          .bindSheet($$this.showRecallSheet, this.RankedRecallSheetWrapper(), {
-            detents: [SheetSize.LARGE],
-            preferType: SheetType.BOTTOM,
-            showClose: false,
-            backgroundColor: MemoraTheme.BG_CARD,
-            dragBar: true,
-          })
-
-          // Center Siri-Inspired Memora Orb: Tap = Capture Sheet, Long-Press = AI Voice Save/Ask
-          Stack({ alignContent: Alignment.Center }) {
-            Column()
-              .width(this.isGlobalOrbListening ? 56 : 48)
-              .height(this.isGlobalOrbListening ? 56 : 48)
-              .borderRadius(28)
-              .backgroundColor(this.isGlobalOrbListening ? '#33FF3B5C' : '#186D28D9')
-              .animation({ duration: 180, curve: Curve.EaseOut })
-            Column() {
-              Text('✦')
-                .fontSize(22)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.isGlobalOrbListening ? '#FF3B5C' : MemoraTheme.INK_ON_DARK)
-            }
-            .width(44)
-            .height(44)
-            .borderRadius(22)
-            .backgroundColor(this.isGlobalOrbListening ? '#1E1B4B' : MemoraTheme.INK_PRIMARY)
-            .border({
-              width: 1.5,
-              color: this.isGlobalOrbListening ? '#00B8A9' : '#33FFFFFF',
-            })
-            .justifyContent(FlexAlign.Center)
-            .alignItems(HorizontalAlign.Center)
-          }
-          .width(64)
-          .height(52)
-          .stateStyles({
-            normal: {
-              .scale({ x: 1, y: 1 })
-            },
-            pressed: {
-              .scale({ x: 0.92, y: 0.92 })
-            },
-          })
-          .animation({ duration: 120, curve: Curve.EaseOut })
-          .onClick(() => {
-            if (this.showCaptureSheet) {
-              this.showCaptureSheet = false;
-            } else {
-              this.openCaptureModal();
-            }
-          })
-          .gesture(
-            LongPressGesture({ repeat: false, duration: 260 })
-              .onAction(() => {
-                this.startGlobalOrbVoice();
-              })
-              .onActionEnd(() => {
-                this.finishGlobalOrbVoice();
-              })
-              .onActionCancel(() => {
-                this.finishGlobalOrbVoice();
-              })
-          )
-          .bindSheet($$this.showCaptureSheet, this.CaptureSheetContent(), {
-            detents: [SheetSize.LARGE],
-            preferType: SheetType.BOTTOM,
-            showClose: false,
-            backgroundColor: MemoraTheme.BG_CARD,
-            dragBar: true,
-          })
-
-          Column({ space: 3 }) {
-            Text('空间')
-              .fontSize(14)
-              .fontWeight(this.activeBottomTab === 'spaces' ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.activeBottomTab === 'spaces' ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
-            Column()
-              .width(this.activeBottomTab === 'spaces' ? 16 : 0)
-              .height(2.5)
-              .borderRadius(2)
-              .backgroundColor(MemoraTheme.INK_PRIMARY)
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Center)
-          .onClick(() => {
-            HapticFeedback.tabSwitch();
-            this.activeBottomTab = 'spaces';
-          })
-        }
-        .width('100%')
-        .height(60)
-        .backgroundColor(MemoraTheme.BG_CARD)
-        .border({ width: { top: 0.5 }, color: MemoraTheme.BORDER_HAIRLINE })
       }
       .width('100%')
       .height('100%')
+
+      // Floating Frosted-Glass Pill Dock (拾忆 | Route B Fluid Plasma Orb | 空间)
+      Row() {
+        Column({ space: 3 }) {
+          this.DockStackedIcon(this.activeBottomTab === 'home')
+          Text('拾忆')
+            .fontSize(11)
+            .fontWeight(this.activeBottomTab === 'home' ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.activeBottomTab === 'home' ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+        .stateStyles({
+          normal: { .scale({ x: 1, y: 1 }) },
+          pressed: { .scale({ x: 0.9, y: 0.9 }) },
+        })
+        .animation({ curve: curves.springMotion(0.32, 0.72) })
+        .onClick(() => {
+          HapticFeedback.tabSwitch();
+          if (this.activeBottomTab === 'home') {
+            this.selectedSpaceFilterId = '';
+            this.selectedSpaceFilterName = '';
+            this.activeFilter = 'all';
+            this.switchTopTab(1);
+            this.refreshFeed();
+          } else {
+            this.activeBottomTab = 'home';
+          }
+        })
+        .bindSheet($$this.showRecallSheet, this.RankedRecallSheetWrapper(), {
+          detents: [SheetSize.LARGE],
+          preferType: SheetType.BOTTOM,
+          showClose: false,
+          backgroundColor: MemoraTheme.BG_CARD,
+          dragBar: false,
+        })
+
+        // Center Hero: Exact 1:1 Route B Fluid Plasma Orb (strictly vertically centered in dock)
+        Stack({ alignContent: Alignment.Center }) {
+          FluidPlasmaOrb({
+            orbId: 'dock_orb',
+            orbState: this.resolveGlobalOrbVisualState(),
+            orbSize: 60,
+            showRipples: false,
+            darkBackdrop: false,
+          })
+        }
+        .width(60)
+        .height(60)
+        .stateStyles({
+          normal: {
+            .scale({ x: 1, y: 1 })
+          },
+          pressed: {
+            .scale({ x: 0.88, y: 0.88 })
+          },
+        })
+        .animation({ curve: curves.springMotion(0.32, 0.7) })
+        .onClick(() => {
+          if (this.showCaptureSheet) {
+            this.showCaptureSheet = false;
+          } else {
+            this.openCaptureModal();
+          }
+        })
+        .gesture(
+          LongPressGesture({ repeat: false, duration: 260 })
+            .onAction(() => {
+              this.startGlobalOrbVoice();
+            })
+            .onActionEnd(() => {
+              this.finishGlobalOrbVoice();
+            })
+            .onActionCancel(() => {
+              this.finishGlobalOrbVoice();
+            })
+        )
+        .bindSheet($$this.showCaptureSheet, this.CaptureSheetContent(), {
+          detents: [SheetSize.FIT_CONTENT],
+          preferType: SheetType.BOTTOM,
+          showClose: false,
+          backgroundColor: MemoraTheme.BG_CARD,
+          dragBar: false,
+        })
+
+        Column({ space: 3 }) {
+          this.DockSpacesIcon(this.activeBottomTab === 'spaces')
+          Text('空间')
+            .fontSize(11)
+            .fontWeight(this.activeBottomTab === 'spaces' ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.activeBottomTab === 'spaces' ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
+        .stateStyles({
+          normal: { .scale({ x: 1, y: 1 }) },
+          pressed: { .scale({ x: 0.9, y: 0.9 }) },
+        })
+        .animation({ curve: curves.springMotion(0.32, 0.72) })
+        .onClick(() => {
+          HapticFeedback.tabSwitch();
+          this.activeBottomTab = 'spaces';
+        })
+      }
+      .width('88%')
+      .height(64)
+      .padding({ left: 10, right: 10 })
+      .margin({ bottom: 14 })
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(MemoraTheme.RADIUS_DOCK)
+      .backgroundColor(MemoraTheme.BG_OVERLAY_FROST)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK)
+      .border({ width: 1, color: '#D9FFFFFF' })
+      .shadow({ radius: 28, color: MemoraTheme.SHADOW_FLOAT, offsetX: 0, offsetY: 12 })
 
       // 1-Tap SAVE -> ASK Safety Net Pill
       if (this.showOrbSwitchBanner && !this.showGlobalVoiceOrb) {

@@ -55,6 +55,7 @@ interface UpsertMemoryBody {
   spaceId: string;
   threadId?: string;
   lifecycle: MemoryLifecycle;
+  expireArchiveAt?: string;
   title: string;
   userNote: string;
   attachedUrl?: string;
@@ -258,6 +259,7 @@ export class SyncService {
       spaceId: cloudSpaceId,
       threadId: card.threadId,
       lifecycle: card.lifecycle,
+      expireArchiveAt: card.expireArchiveAt,
       title: card.title,
       userNote: card.userNote,
       attachedUrl: card.attachedUrl,

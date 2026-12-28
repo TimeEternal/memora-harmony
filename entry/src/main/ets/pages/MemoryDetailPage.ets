@@ -1,9 +1,20 @@
 import { common } from '@kit.AbilityKit';
-import { promptAction, router } from '@kit.ArkUI';
+import { router } from '@kit.ArkUI';
+import {
+  IBestActionSheet,
+  IBestActionType,
+  IBestDatePicker,
+  IBestDatePickerResult,
+  IBestDialogUtil,
+  IBestSwitch,
+  IBestToast,
+} from '@ibestservices/ibest-ui';
 import { MemoryPhotoImage } from '../components/MemoryPhotoImage';
 import { MemoryCard } from '../model/MemoraModels';
 import { NavAppOption } from '../services/harmony/GeoNavigationHelper';
 import { NativeKitsService } from '../services/harmony/NativeKitsService';
+import { TemporalResolver } from '../services/harmony/TemporalResolver';
+import { TextHighlightSegment, TextSearchToolkit } from '../services/harmony/TextSearchToolkit';
 import { LocalMemoryRepository } from '../services/storage/LocalMemoryRepository';
 import { MemoraTheme } from '../theme/MemoraTheme';
 import { MemoryFormatters } from '../utils/MemoryFormatters';
@@ -33,6 +44,8 @@ struct MemoryDetailPage {
   @State showDeleteConfirmSheet: boolean = false;
   @State mapAppOptions: NavAppOption[] = [];
   @State activeReminderLabel: string = '';
+  @State customReminderDate: string[] = ['2026', '12', '29'];
+  @State showCustomDatePicker: boolean = false;
 
   aboutToAppear(): void {
     const rawParams: Object | undefined = router.getParams();
@@ -42,10 +55,31 @@ struct MemoryDetailPage {
     const found: MemoryCard | undefined = repo.getMemoryById(targetId) ?? repo.getMemories()[0];
     this.card = found;
     this.geofenceEnabled = found?.location?.geofenceEnabled ?? false;
-    this.activeReminderLabel = found?.urgencyBadge ?? '尚未设置';
+    this.activeReminderLabel =
+      found !== undefined
+        ? (TemporalResolver.formatDynamicUrgencyBadge(found) ?? found.urgencyBadge ?? '尚未设置')
+        : '尚未设置';
+    const pickerSeedMs: number =
+      found?.eventAt !== undefined && !isNaN(Date.parse(found.eventAt))
+        ? Date.parse(found.eventAt)
+        : Date.now() + 24 * 60 * 60 * 1000;
+    const pickerSeedDate: Date = new Date(pickerSeedMs);
+    const pad2: (n: number) => string = (n: number): string => (n < 10 ? `0${n}` : `${n}`);
+    this.customReminderDate = [
+      `${pickerSeedDate.getFullYear()}`,
+      pad2(pickerSeedDate.getMonth() + 1),
+      pad2(pickerSeedDate.getDate()),
+    ];
     this.pushBannerTitle = params.fromPushTitle ?? '';
     this.pushBannerBody = params.fromPushBody ?? '';
     this.recallQueryText = params.recallQuery ?? '';
+    if (
+      found !== undefined &&
+      this.recallQueryText.length > 0 &&
+      TextSearchToolkit.findMatchSpans(found.ocrText, this.recallQueryText).length > 0
+    ) {
+      this.showOcrEvidence = true;
+    }
     const peers: MemoryCard[] = [];
     if (params.recallPeerIds !== undefined && params.recallPeerIds.length > 0) {
       for (let i: number = 0; i < params.recallPeerIds.length; i++) {
@@ -101,8 +135,67 @@ struct MemoryDetailPage {
   }
 
   private openNavAppChooser(): void {
-    this.mapAppOptions = NativeKitsService.getAvailableMapApps();
-    this.showNavPickerSheet = true;
+    const apps: NavAppOption[] = NativeKitsService.getAvailableMapApps();
+    this.mapAppOptions = apps;
+    const actions: IBestActionType[] = [];
+    for (let i: number = 0; i < apps.length; i++) {
+      const opt: NavAppOption = apps[i];
+      actions.push({
+        name: opt.installed ? `${opt.name} · 已安装` : opt.name,
+        subName: opt.subtitle,
+        value: opt.id,
+        color: MemoraTheme.INK_PRIMARY,
+      });
+    }
+    actions.push({
+      name: '复制目的地地址',
+      subName: this.card?.location?.fullAddress ?? this.card?.location?.locationName ?? '粘贴到任意地图',
+      value: '__copy_address__',
+      color: MemoraTheme.ACCENT_MINT,
+    });
+    IBestActionSheet.show({
+      customTitle: '选择地图导航',
+      description: this.card?.location?.locationName ?? this.card?.title ?? '目的地',
+      cancelText: '取消',
+      radius: 24,
+      actions,
+      onSelect: async (index1: number) => {
+        if (index1 < apps.length) {
+          await this.launchSelectedMapApp(apps[index1]);
+          return;
+        }
+        const addr: string =
+          this.card?.location?.fullAddress ??
+          this.card?.location?.locationName ??
+          this.card?.title ??
+          '';
+        if (addr.length > 0) {
+          await NativeKitsService.copyToClipboard(addr);
+          IBestToast.show({ type: 'success', message: `已复制地址：${addr}` });
+        }
+      },
+    });
+  }
+
+  private openDeleteConfirmDialog(): void {
+    IBestDialogUtil.open({
+      title: '确定要删除这条记忆吗？',
+      message: '删除后将从首页和搜索结果中移除；如果只是已办结，建议用底部「标记完成」归档留底。',
+      theme: 'round-button',
+      showCancelButton: true,
+      cancelButtonText: '取消',
+      confirmButtonText: '确认删除',
+      confirmButtonBgColor: MemoraTheme.ACCENT_CORAL,
+      confirmButtonColor: MemoraTheme.INK_ON_DARK,
+      dialogBorderRadius: 22,
+      onConfirm: () => {
+        if (this.card !== undefined) {
+          LocalMemoryRepository.getInstance().deleteMemory(this.card.memoryId);
+        }
+        IBestToast.show({ type: 'success', message: '已删除该记忆' });
+        router.back();
+      },
+    });
   }
 
   private async launchSelectedMapApp(option: NavAppOption): Promise<void> {
@@ -121,7 +214,8 @@ struct MemoryDetailPage {
     );
     if (!ok) {
       await NativeKitsService.copyToClipboard(this.card.location?.fullAddress ?? targetAddr);
-      promptAction.showToast({
+      IBestToast.show({
+        type: 'warning',
         message: `未检测到${option.name}，已复制地址「${targetAddr}」`,
       });
     }
@@ -133,7 +227,8 @@ struct MemoryDetailPage {
     }
     const repo: LocalMemoryRepository = LocalMemoryRepository.getInstance();
     this.geofenceEnabled = repo.toggleGeofence(this.card.memoryId);
-    promptAction.showToast({
+    IBestToast.show({
+      type: this.geofenceEnabled ? 'success' : undefined,
       message: this.geofenceEnabled ? '已开启：到达附近自动提醒你' : '已关闭该记忆的地理围栏',
     });
   }
@@ -151,13 +246,13 @@ struct MemoryDetailPage {
     if (label.includes('预约') || label.includes('拨号')) {
       const phone: string = this.card.aiFields?.phoneNumber ?? '';
       if (phone.trim().length === 0) {
-        promptAction.showToast({ message: '未识别到可拨打的预约电话' });
+        IBestToast.show({ type: 'warning', message: '未识别到可拨打的预约电话' });
         return;
       }
       const ok: boolean = await NativeKitsService.makePhoneCall(phone);
       if (!ok) {
         await NativeKitsService.copyToClipboard(phone);
-        promptAction.showToast({ message: `已复制预约电话：${phone}` });
+        IBestToast.show({ type: 'success', message: `已复制预约电话：${phone}` });
       }
       return;
     }
@@ -166,7 +261,7 @@ struct MemoryDetailPage {
       const codeText: string =
         this.card.aiFields?.pickupOrVoucherCode ?? `${this.card.title}\n备注：${this.card.userNote}`;
       await NativeKitsService.copyToClipboard(codeText);
-      promptAction.showToast({ message: `已复制到剪贴板：${codeText}` });
+      IBestToast.show({ type: 'success', message: `已复制：${codeText}` });
       return;
     }
 
@@ -177,33 +272,47 @@ struct MemoryDetailPage {
 
     if (label.includes('完成') || label.includes('归档') || label.includes('已办') || label.includes('已用完') || label.includes('已下单')) {
       LocalMemoryRepository.getInstance().archiveMemory(this.card.memoryId);
-      promptAction.showToast({ message: '已标记完成并归档，仍可随时搜到' });
+      IBestToast.show({ type: 'success', message: '已标记完成并归档，仍可随时搜到' });
       router.back();
       return;
     }
 
     if (label.includes('删除')) {
-      this.showDeleteConfirmSheet = true;
+      this.openDeleteConfirmDialog();
       return;
     }
 
     const shareText: string = `${this.card.title}\n备注：${this.card.userNote}${this.card.location ? `\n位置：${this.card.location.locationName}` : ''}`;
     await NativeKitsService.copyToClipboard(shareText);
-    promptAction.showToast({ message: '已复制记忆摘要，可直接粘贴发给好友' });
+    IBestToast.show({ type: 'success', message: '已复制记忆摘要，可直接粘贴发给好友' });
   }
 
   private setQuickReminder(label: string): void {
-    this.activeReminderLabel = label;
+    let displayLabel: string = label;
     if (this.card !== undefined) {
-      LocalMemoryRepository.getInstance().updateReminder(this.card.memoryId, label);
+      displayLabel = LocalMemoryRepository.getInstance().updateReminder(this.card.memoryId, label);
     }
+    this.activeReminderLabel = displayLabel;
+    this.showCustomDatePicker = false;
     this.showReminderPicker = false;
-    promptAction.showToast({ message: `已设定提醒：${label}` });
+    IBestToast.show({ type: 'success', message: `已设定提醒：${displayLabel}` });
   }
 
   @Builder
   private NavPickerSheetContent() {
     Column({ space: 12 }) {
+      // Centered Top Grabber Pill
+      Row() {
+        Column()
+          .width(38)
+          .height(4.5)
+          .borderRadius(3)
+          .backgroundColor('#DCD9D2')
+      }
+      .width('100%')
+      .padding({ top: 2, bottom: 2 })
+      .justifyContent(FlexAlign.Center)
+
       // Destination summary header
       Row({ space: 10 }) {
         Column({ space: 3 }) {
@@ -310,7 +419,7 @@ struct MemoryDetailPage {
             '';
           if (addr.length > 0) {
             await NativeKitsService.copyToClipboard(addr);
-            promptAction.showToast({ message: `已复制地址：${addr}` });
+            IBestToast.show({ type: 'success', message: `已复制地址：${addr}` });
           }
           this.showNavPickerSheet = false;
         })
@@ -362,51 +471,92 @@ struct MemoryDetailPage {
               LocalMemoryRepository.getInstance().deleteMemory(this.card.memoryId);
             }
             this.showDeleteConfirmSheet = false;
-            promptAction.showToast({ message: '已删除该记忆' });
+            IBestToast.show({ type: 'success', message: '已删除该记忆' });
             router.back();
           })
       }
       .width('100%')
     }
     .width('100%')
-    .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    .padding({ left: 22, right: 22, top: 10, bottom: 32 })
     .backgroundColor(MemoraTheme.BG_CARD)
   }
 
   @Builder
   private ReminderSheetContent() {
-    Column({ space: 12 }) {
-      Text('什么时候提醒你？')
-        .fontSize(16)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(MemoraTheme.INK_PRIMARY)
-        .width('100%')
+    Column({ space: 14 }) {
+      // Centered Top Grabber Pill
+      Row() {
+        Column()
+          .width(38)
+          .height(4.5)
+          .borderRadius(3)
+          .backgroundColor('#DCD9D2')
+      }
+      .width('100%')
+      .padding({ top: 2, bottom: 2 })
+      .justifyContent(FlexAlign.Center)
 
-      ForEach(
-        ['今晚 19:00', '明早 09:00', '提前 1 天 19:00', '本周末 10:00'],
-        (opt: string) => {
-          Row() {
-            Text(opt)
-              .fontSize(15)
-              .fontColor(MemoraTheme.INK_PRIMARY)
-            Blank()
-            Text('选择 ›')
-              .fontSize(13)
-              .fontColor(MemoraTheme.INK_MUTED)
-          }
-          .width('100%')
-          .padding(14)
-          .borderRadius(12)
-          .backgroundColor(MemoraTheme.BG_CANVAS)
+      Row() {
+        Text('什么时候提醒你？')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(MemoraTheme.INK_PRIMARY)
+        Blank()
+        Text(this.showCustomDatePicker ? '收起日历' : '自定义日期 ›')
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(MemoraTheme.ACCENT_MINT)
           .onClick(() => {
-            this.setQuickReminder(opt);
+            this.showCustomDatePicker = !this.showCustomDatePicker;
           })
+      }
+      .width('100%')
+
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(
+          ['今晚 19:00', '明早 09:00', '提前 1 天 19:00', '本周末 10:00'],
+          (opt: string) => {
+            Text(opt)
+              .fontSize(13)
+              .fontWeight(this.activeReminderLabel === opt ? FontWeight.Bold : FontWeight.Medium)
+              .fontColor(this.activeReminderLabel === opt ? MemoraTheme.INK_ON_DARK : MemoraTheme.INK_PRIMARY)
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .margin({ right: 8, bottom: 8 })
+              .borderRadius(MemoraTheme.RADIUS_PILL)
+              .backgroundColor(this.activeReminderLabel === opt ? MemoraTheme.BG_OBSIDIAN : MemoraTheme.BG_CANVAS)
+              .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
+              .onClick(() => {
+                this.setQuickReminder(opt);
+              })
+          },
+          (opt: string) => opt
+        )
+      }
+      .width('100%')
+
+      IBestDatePicker({
+        value: this.customReminderDate,
+        title: '选择提醒日期',
+        confirmText: '设为提醒',
+        cancelText: '取消',
+        showUnit: true,
+        isShowDay: true,
+        minDate: new Date(2026, 0, 1),
+        maxDate: new Date(2030, 11, 31),
+        selectedFontColor: MemoraTheme.INK_PRIMARY,
+        radius: 16,
+        onConfirm: (res: IBestDatePickerResult) => {
+          const pickedLabel: string = `${res.dateStr} 09:00`;
+          this.setQuickReminder(pickedLabel);
         },
-        (opt: string) => opt
-      )
+        onCancel: () => {
+          this.showReminderPicker = false;
+        },
+      })
     }
     .width('100%')
-    .padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    .padding({ left: 22, right: 22, top: 10, bottom: 32 })
     .backgroundColor(MemoraTheme.BG_CARD)
   }
 
@@ -483,14 +633,7 @@ struct MemoryDetailPage {
                     .backgroundColor(MemoraTheme.BG_OVERLAY_FROST)
                     .borderRadius(MemoraTheme.RADIUS_PILL)
                     .onClick(() => {
-                      this.showDeleteConfirmSheet = true;
-                    })
-                    .bindSheet($$this.showDeleteConfirmSheet, this.DeleteConfirmSheetContent(), {
-                      detents: [SheetSize.FIT_CONTENT],
-                      preferType: SheetType.BOTTOM,
-                      showClose: false,
-                      backgroundColor: MemoraTheme.BG_CARD,
-                      dragBar: true,
+                      this.openDeleteConfirmDialog();
                     })
                 }
                 .width('100%')
@@ -660,24 +803,44 @@ struct MemoryDetailPage {
                 })
 
                 Row() {
-                  Text('地理围栏提醒')
+                  Column({ space: 2 }) {
+                    Text('地理围栏提醒')
+                      .fontSize(14)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(MemoraTheme.INK_PRIMARY)
+                    Text(this.geofenceEnabled ? '到达附近自动提醒你' : '已关闭')
+                      .fontSize(11.5)
+                      .fontColor(this.geofenceEnabled ? MemoraTheme.ACCENT_MINT : MemoraTheme.INK_MUTED)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  Blank()
+                  IBestSwitch({
+                    value: this.geofenceEnabled,
+                    activeColor: MemoraTheme.ACCENT_MINT,
+                    inactiveColor: MemoraTheme.BORDER_STRONG,
+                    switchSize: 22,
+                    onChange: (val: boolean | string | number) => {
+                      const nextOn: boolean = val === true;
+                      if (nextOn !== this.geofenceEnabled) {
+                        this.handleToggleGeofence();
+                      }
+                    },
+                  })
+                }
+                .width('100%')
+              }
+
+              // Concrete Event Timestamp Row (real resolved calendar time)
+              if (this.card.eventAt !== undefined && this.card.eventAt.length > 0) {
+                Row() {
+                  Text('事件时间')
                     .fontSize(14)
                     .fontColor(MemoraTheme.INK_MUTED)
                   Blank()
-                  Row({ space: 6 }) {
-                    Column()
-                      .width(7)
-                      .height(7)
-                      .borderRadius(4)
-                      .backgroundColor(this.geofenceEnabled ? MemoraTheme.ACCENT_MINT : MemoraTheme.INK_MUTED)
-                    Text(this.geofenceEnabled ? '到达附近自动提醒' : '已关闭')
-                      .fontSize(14)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.geofenceEnabled ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
-                  }
-                  .onClick(() => {
-                    this.handleToggleGeofence();
-                  })
+                  Text(TemporalResolver.formatFullEventDate(this.card.eventAt))
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(MemoraTheme.INK_PRIMARY)
                 }
                 .width('100%')
               }
@@ -775,10 +938,10 @@ struct MemoryDetailPage {
                 this.showReminderPicker = true;
               })
               .bindSheet($$this.showReminderPicker, this.ReminderSheetContent(), {
-                detents: [SheetSize.MEDIUM],
+                detents: [SheetSize.FIT_CONTENT],
                 showClose: false,
                 backgroundColor: MemoraTheme.BG_CARD,
-                dragBar: true,
+                dragBar: false,
               })
 
               if (this.card.aiFields?.pickupOrVoucherCode !== undefined) {
@@ -845,14 +1008,34 @@ struct MemoryDetailPage {
                 })
 
                 if (this.showOcrEvidence) {
-                  Text(this.card.ocrText)
+                  if (this.recallQueryText.length > 0) {
+                    Text() {
+                      ForEach(
+                        TextSearchToolkit.splitHighlightSegments(this.card.ocrText, this.recallQueryText),
+                        (seg: TextHighlightSegment) => {
+                          Span(seg.text)
+                            .fontColor(seg.highlighted ? MemoraTheme.ACCENT_CORAL : MemoraTheme.INK_SECONDARY)
+                            .fontWeight(seg.highlighted ? FontWeight.Bold : FontWeight.Normal)
+                        },
+                        (seg: TextHighlightSegment, idx: number) => `${idx}_${seg.highlighted}_${seg.text}`
+                      )
+                    }
                     .fontSize(13)
-                    .fontColor(MemoraTheme.INK_SECONDARY)
                     .lineHeight(20)
                     .width('100%')
                     .padding(12)
                     .borderRadius(12)
                     .backgroundColor(MemoraTheme.BG_CANVAS)
+                  } else {
+                    Text(this.card.ocrText)
+                      .fontSize(13)
+                      .fontColor(MemoraTheme.INK_SECONDARY)
+                      .lineHeight(20)
+                      .width('100%')
+                      .padding(12)
+                      .borderRadius(12)
+                      .backgroundColor(MemoraTheme.BG_CANVAS)
+                  }
                 }
               }
               .width('100%')
@@ -866,6 +1049,7 @@ struct MemoryDetailPage {
           }
         }
         .layoutWeight(1)
+        .align(Alignment.TopStart)
         .scrollBar(BarState.Off)
         .backgroundColor(MemoraTheme.BG_CARD)
 
@@ -901,15 +1085,16 @@ struct MemoryDetailPage {
                       })
                     } else {
                       Column() {
-                        Text(peer.title.slice(0, 1))
-                          .fontSize(12)
+                        Text(MemoryFormatters.getCardBadgeTitle(peer))
+                          .fontSize(11)
                           .fontWeight(FontWeight.Bold)
-                          .fontColor(MemoraTheme.INK_PRIMARY)
+                          .fontColor(peer.heroAccentHex)
                       }
                       .width(34)
                       .height(34)
                       .borderRadius(8)
-                      .backgroundColor(MemoraTheme.BG_SUBTLE)
+                      .backgroundColor(peer.heroBgHex)
+                      .border({ width: 0.5, color: '#14000000' })
                       .justifyContent(FlexAlign.Center)
                       .alignItems(HorizontalAlign.Center)
                     }
@@ -947,7 +1132,8 @@ struct MemoryDetailPage {
                     this.activeThreadTab = 'latest';
                     this.showOcrEvidence = false;
                     this.geofenceEnabled = peer.location?.geofenceEnabled ?? false;
-                    this.activeReminderLabel = peer.urgencyBadge ?? '尚未设置';
+                    this.activeReminderLabel =
+                      TemporalResolver.formatDynamicUrgencyBadge(peer) ?? peer.urgencyBadge ?? '尚未设置';
                     this.recallPeerCards = nextPeers;
                     if (currentId.length > 0) {
                       this.loadRelatedMemories();
@@ -982,11 +1168,11 @@ struct MemoryDetailPage {
               }
             })
             .bindSheet($$this.showNavPickerSheet, this.NavPickerSheetContent(), {
-              detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+              detents: [SheetSize.FIT_CONTENT],
               preferType: SheetType.BOTTOM,
               showClose: false,
               backgroundColor: MemoraTheme.BG_CARD,
-              dragBar: true,
+              dragBar: false,
             })
 
           Button('标记完成')

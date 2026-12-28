@@ -2,6 +2,9 @@
   "modelVersion": "5.1.0",
   "description": "Memora (拾忆) HarmonyOS NEXT native client",
   "license": "MIT",
-  "dependencies": {},
-  "devDependencies": {}
+  "dependencies": {
+    "@ibestservices/ibest-ui": "2.2.8"
+  },
+  "devDependencies": {},
+  "dynamicDependencies": {}
 }

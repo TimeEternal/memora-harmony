@@ -1,3 +1,4 @@
+import { IBestEmpty } from '@ibestservices/ibest-ui';
 import { MemoryCard, SpaceItem } from '../model/MemoraModels';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import { MemoraTheme } from '../theme/MemoraTheme';
@@ -11,8 +12,8 @@ import { MemoryPhotoImage } from './MemoryPhotoImage';
  */
 @Component
 export struct SharedStreamView {
-  @Prop sharedSpaces: SpaceItem[];
-  @Prop sharedMemories: MemoryCard[];
+  @Link sharedSpaces: SpaceItem[];
+  @Link sharedMemories: MemoryCard[];
   @Prop selectedSharedSpaceId: string;
 
   onSelectSharedSpace: (spaceId: string) => void = () => {};
@@ -58,7 +59,7 @@ export struct SharedStreamView {
   build() {
     Scroll() {
       Column({ space: 14 }) {
-        // 1. Shared Circle Horizontal Pill Bar (Filter by Family/Friends Space)
+        // 1. Shared Circle Horizontal Pill Bar (Full-bleed edge-to-edge scrolling)
         Scroll() {
           Row({ space: 8 }) {
             Text('全部共享')
@@ -116,12 +117,14 @@ export struct SharedStreamView {
                 this.onOpenCreateSpace();
               })
           }
+          .padding({ left: MemoraTheme.PAGE_PADDING, right: MemoraTheme.PAGE_PADDING })
         }
         .scrollable(ScrollDirection.Horizontal)
         .scrollBar(BarState.Off)
         .width('100%')
 
-        // 2. Active Shared Space Invite Ribbon (when a specific shared space is selected)
+        Column({ space: 14 }) {
+          // 2. Active Shared Space Invite Ribbon (when a specific shared space is selected)
         if (this.selectedSharedSpaceId.length > 0) {
           ForEach(
             this.sharedSpaces.filter((s: SpaceItem) => s.spaceId === this.selectedSharedSpaceId),
@@ -162,19 +165,18 @@ export struct SharedStreamView {
 
         // 3. Collaborative Activity Stream Cards
         if (this.getFilteredMemories().length === 0) {
-          Column({ space: 8 }) {
-            Text('这个共享空间还没有记忆')
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(MemoraTheme.INK_SECONDARY)
-            Text('长按底部 ✦ 光球或点选图，自动同步给家人和朋友')
-              .fontSize(12)
-              .fontColor(MemoraTheme.INK_MUTED)
+          Column() {
+            IBestEmpty({
+              description: '这个共享空间还没有记忆\n长按底部光球或选图，自动同步给家人和朋友',
+              descriptionColor: MemoraTheme.INK_MUTED,
+              imageSize: 96,
+            })
           }
           .width('100%')
-          .padding(32)
-          .borderRadius(16)
+          .padding({ top: 16, bottom: 20 })
+          .borderRadius(MemoraTheme.RADIUS_CARD)
           .backgroundColor(MemoraTheme.BG_CARD)
+          .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
         } else {
           ForEach(this.getFilteredMemories(), (card: MemoryCard) => {
             Column({ space: 10 }) {
@@ -244,9 +246,10 @@ export struct SharedStreamView {
             }
             .width('100%')
             .padding(14)
-            .borderRadius(16)
+            .borderRadius(MemoraTheme.RADIUS_CARD)
             .backgroundColor(MemoraTheme.BG_CARD)
             .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
+            .shadow({ radius: 14, color: MemoraTheme.SHADOW_CARD, offsetX: 0, offsetY: 5 })
             .stateStyles({
               normal: {
                 .scale({ x: 1, y: 1 })
@@ -262,11 +265,15 @@ export struct SharedStreamView {
             })
           }, (card: MemoryCard) => `shared_${card.memoryId}_${card.syncVersion}`)
         }
+        }
+        .width('100%')
+        .padding({ left: MemoraTheme.PAGE_PADDING, right: MemoraTheme.PAGE_PADDING })
       }
-      .padding({ left: MemoraTheme.PAGE_PADDING, right: MemoraTheme.PAGE_PADDING, top: 4, bottom: 24 })
+      .padding({ top: 4, bottom: MemoraTheme.DOCK_BOTTOM_CLEARANCE })
     }
     .width('100%')
     .height('100%')
+    .align(Alignment.TopStart)
     .scrollBar(BarState.Off)
   }
 }

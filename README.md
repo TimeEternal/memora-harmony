@@ -6,11 +6,13 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Build & Release Memora HarmonyOS](https://github.com/TimeEternal/memora-harmony/actions/workflows/build.yml/badge.svg)](https://github.com/TimeEternal/memora-harmony/actions/workflows/build.yml)
-[![HarmonyOS NEXT](https://img.shields.io/badge/HarmonyOS%20NEXT-ArkTS%20%2F%20ArkUI-0A59F7?logo=harmonyos&logoColor=white)](https://developer.huawei.com/consumer/cn/harmonyos/)
+[![HarmonyOS 7.0+](https://img.shields.io/badge/HarmonyOS%207.0%2B-API%2026%20%7C%20ArkTS-0A59F7?logo=harmonyos&logoColor=white)](https://developer.huawei.com/consumer/cn/harmonyos/)
 [![Companion Server](https://img.shields.io/badge/Server-memora--server-FF9900?logo=amazonwebservices&logoColor=white)](https://github.com/TimeEternal/memora-server)
 
 **随手一拾，随时可忆。**  
-拾忆（Memora）是一款面向 **HarmonyOS NEXT（ArkTS / ArkUI）** 的个人生活记忆中心与主动召回助手，配套 AWS Serverless 后端仓库 [`memora-server`](https://github.com/TimeEternal/memora-server)。
+拾忆（Memora）是一款**仅支持 HarmonyOS 7.0+（API 26 / OpenHarmony 7.0，ArkTS / ArkUI）**的个人生活记忆中心与主动召回助手，配套 AWS Serverless 后端仓库 [`memora-server`](https://github.com/TimeEternal/memora-server)。
+
+> **系统要求**：最低兼容 **`HarmonyOS 7.0（API 26 / 26.0.0）`**，不支持 HarmonyOS 5.x / 6.x。
 
 ---
 
@@ -89,8 +91,8 @@
 
 ### 第一步：下载与安装
 
-- **方式 A（直接安装 Release 包）**：前往本仓库 **[Releases](https://github.com/TimeEternal/memora-harmony/releases)** 下载最新安装包（`Memora-harmonyos-release.zip`），解压后通过 `hdc install -r Memora-harmonyos-release.hap` 安装到 HarmonyOS NEXT 设备（或上传 `.app` 至华为 AGC 邀请测试）。
-- **方式 B（自行编译，连接自己的后端）**：参见下方「本地开发与构建」章节，配置 `.env.local` 后用 DevEco Studio 或 `hvigorw` 编译安装。
+- **方式 A（直接安装 Release 包）**：前往本仓库 **[Releases](https://github.com/TimeEternal/memora-harmony/releases)** 下载最新安装包（`Memora-harmonyos-release.zip`），解压后通过 `hdc install -r Memora-harmonyos-release.hap` 安装到 **HarmonyOS 7.0+（API 26）** 设备（或上传 `.app` 至华为 AGC 邀请测试）。
+- **方式 B（自行编译，连接自己的后端）**：参见下方「本地开发与构建」章节（需 **DevEco Studio SDK 26.0.1+**），配置 `.env.local` 后用 DevEco Studio 或 `hvigorw` 编译安装。
 
 ### 第二步：配置 AI 模型（3 种模式任选）
 
@@ -163,15 +165,18 @@ entry/src/main/ets/
 │   ├── Index.ets                # 根页面协调器（Tabs / 预计算状态切片 / 全局光球 / 独立 Modal 锚点）
 │   └── MemoryDetailPage.ets     # 记忆详情页（统一底部动作栏 / 多地图导航 / 相关记忆召回）
 ├── components/
+│   ├── FluidPlasmaOrb.ets       # 原生 Canvas 流体粒子光球（多层花瓣 + 轨道微粒）
+│   ├── VoiceOrbOverlay.ets      # 浅色毛玻璃高对比语音浮层与一键兜底提示条
+│   ├── CaptureSheetView.ets     # 自适应高度多模态捕获面板（骨架屏 / 开关 / 内嵌光球）
 │   ├── NowRadarView.ets         # 「此刻」主动情境雷达
 │   ├── SharedStreamView.ets     # 「共享」协作圈子动态流
-│   ├── SpacesHubView.ets        # 「空间」专辑与账号安全中心
-│   ├── MemoryCardView.ets       # 瀑布流记忆卡片
+│   ├── SpacesHubView.ets        # 「空间」专辑与账号安全中心（IBestCellGroup）
+│   ├── MemoryCardView.ets       # 画廊风瀑布流记忆卡片
 │   └── MemoraModals.ets         # 召回排序 / 创建加入空间 / 账号登录 / BYOK 配置弹窗
 └── services/
     ├── ai/ByokAiService.ets     # 端侧 BYOK 直连 & 后端多模态/语义路由接口
     ├── auth/AuthService.ets     # 华为 Account Kit & 验证码登录会话管理
-    ├── harmony/                 # NativeKitsService / ContextEngineService / HapticFeedback
+    ├── harmony/                 # TextSearchToolkit / MemoryRecallEngine / ContextEngineService / NativeKitsService / HapticFeedback
     ├── security/                # SecureVaultService (AssetStoreKit)
     └── storage/                 # LocalMemoryRepository & SyncService
 ```
@@ -179,6 +184,8 @@ entry/src/main/ets/
 ---
 
 ## 本地开发与构建
+
+> **环境要求**：DevEco Studio（SDK **`26.0.1` / API 26** 及以上）、真机或模拟器需运行 **HarmonyOS 7.0+（OpenHarmony 7.0）**。
 
 ### 1. 配置本地后端地址（不入库）
 ```bash
@@ -216,3 +223,23 @@ Fork 本仓库后，在 **Settings → Secrets and variables → Actions** 中�
 | `MEMORA_SERVER_BASE_URL` | 推荐 | 后端 API 网关地址（构建时注入 `LocalEnv.ets`，不写入日志与源码） |
 | `MEMORA_AWS_REGION` | 推荐 | 后端部署的 AWS Region（如 `us-east-1`） |
 | `OHOS_SIGNING_BUNDLE_B64` | 推荐 | Base64 编码的鸿蒙签名包（含 `.p12`/`.cer`/`.p7b`/`sign-config.json5`），配置后自动产出已签名的 `.app` 与 `.hap` |
+
+---
+
+## 本地检索引擎增强
+
+客户端召回引擎（`TextSearchToolkit.ets` / `MemoryRecallEngine.ets` / `LocalMemoryRepository.ets`）支持：
+
+- **抗 OCR 空格折叠与高亮定位**：检索与高亮共用同一套汉字去空格规范化规则，详情页命中 OCR 原文时自动展开核对并高亮匹配片段；
+- **行内与自然语言筛选**：支持 `券:西湖`、`in:周末聚餐`、`7d 烤肉`、`上个月`、`archived:`、`private:` 等筛选表达与条件冲突检测；
+- **拼音全拼 / 首字母 / 前缀匹配**：单手输入 `xihu`、`shaok`、`qjm` 即可快速命中标题、地点或备注，并支持常用多音字；
+- **Frecency 排序与双阶段稳定归并**：按访问频次与时间衰减在同相关度层级内提权；语音召回先出本地词法结果，云端语义命中仅稳定追加不打乱已有顺序；
+- **异步管线状态与防复活保护**：本地维护位掩码管线状态（OCR / AI 增强 / 定位 / 同步）、失败退避与版本/墓碑校验，绝不覆盖用户修改或复活已删记录。
+
+---
+
+## 设计致谢
+
+本仓库保持 **MIT License** 开源，所有检索与业务逻辑代码均为 100% 独立编写的 ArkTS 实现。
+- UI 组件库与动效：接入 [`@ibestservices/ibest-ui`](https://github.com/ibestservices/ibest-ui)（`2.2.8`，MIT，用于提醒日期选择器、骨架屏、操作菜单、确认弹窗、开关、分组列表与空状态），流体粒子光球采用原生 ArkUI `Canvas` 自绘（`FluidPlasmaOrb.ets`）。
+- 架构设计灵感：「抗 OCR 空格文本折叠与偏移映射、行内筛选语法、拼音分层召回、Frecency 排序、双阶段稳定归并及位掩码异步管线」参考了 [Ciao1019/kestray](https://github.com/Ciao1019/kestray)，特此致谢。

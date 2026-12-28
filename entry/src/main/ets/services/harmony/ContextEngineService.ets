@@ -6,7 +6,8 @@ import {
   MemoryCategory,
 } from '../../model/MemoraModels';
 import { MotivationEnrichResponse, PhotoVisionResponse } from '../ai/ByokAiService';
-import { MemoryRecallEngine, SmartSearchAnswer } from './MemoryRecallEngine';
+import { MemoryRecallEngine, ScoredRecallCandidate, SmartSearchAnswer } from './MemoryRecallEngine';
+import { ResolvedTemporalEvent, TemporalResolver } from './TemporalResolver';
 
 export interface AiCaptureDraft {
   scenarioLabel: string;       // e.g. "停车找车 · 临时卡片"
@@ -18,6 +19,10 @@ export interface AiCaptureDraft {
   spaceName: string;
   isTemporary: boolean;
   urgencyBadge?: string;
+  eventAt?: string;
+  remindAt?: string;
+  expireArchiveAt?: string;
+  eventTimeRaw?: string;
   primaryActionLabel: string;
   secondaryActionLabel: string;
   extractedCode?: string;
@@ -191,6 +196,80 @@ export class ContextEngineService {
     return null;
   }
 
+  private static applyTemporalResolution(
+    draft: AiCaptureDraft,
+    sourceText: string,
+    referenceMs: number = Date.now()
+  ): AiCaptureDraft {
+    const resolved: ResolvedTemporalEvent = TemporalResolver.resolveFromText(sourceText, referenceMs);
+    if (resolved.eventAt === undefined) {
+      return draft;
+    }
+    const nextTitle: string = TemporalResolver.replaceRelativePhraseWithConcreteDate(
+      draft.suggestedTitle,
+      resolved,
+      referenceMs
+    );
+    const nextUrgency: string | undefined = TemporalResolver.formatDynamicUrgencyBadge(
+      {
+        memoryId: '',
+        spaceId: draft.spaceId,
+        spaceName: draft.spaceName,
+        isSharedSpace: false,
+        threadCount: 1,
+        privacy: 'cloud',
+        lifecycle: draft.isTemporary ? 'temp' : 'active',
+        category: draft.category,
+        visualKind: 'voucher',
+        heroHeight: 138,
+        heroBgHex: '#F2F4F8',
+        heroAccentHex: '#141414',
+        heroHeadline: '',
+        heroSubline: '',
+        title: nextTitle,
+        userNote: draft.suggestedNote,
+        localImageUri: '',
+        ocrText: '',
+        urgencyBadge: draft.urgencyBadge,
+        eventAt: resolved.eventAt,
+        remindAt: resolved.remindAt,
+        expireArchiveAt: resolved.expireArchiveAt,
+        primaryActionLabel: draft.primaryActionLabel,
+        secondaryActionLabel: draft.secondaryActionLabel,
+        syncVersion: referenceMs,
+        updatedAtLabel: '刚刚',
+      },
+      referenceMs
+    );
+    return {
+      scenarioLabel: draft.scenarioLabel,
+      motivationTag: draft.motivationTag,
+      suggestedTitle: nextTitle,
+      suggestedNote: draft.suggestedNote,
+      category: draft.category,
+      spaceId: draft.spaceId,
+      spaceName: draft.spaceName,
+      isTemporary: draft.isTemporary,
+      urgencyBadge: nextUrgency ?? draft.urgencyBadge,
+      eventAt: resolved.eventAt,
+      remindAt: resolved.remindAt,
+      expireArchiveAt: resolved.expireArchiveAt,
+      eventTimeRaw: resolved.rawPhrase,
+      primaryActionLabel: draft.primaryActionLabel,
+      secondaryActionLabel: draft.secondaryActionLabel,
+      extractedCode: draft.extractedCode,
+      extractedPhone: draft.extractedPhone,
+      extractedAmount: draft.extractedAmount,
+      inferredLocationName: draft.inferredLocationName,
+      inferredDistrict: draft.inferredDistrict,
+      matchedRecentMemoryId: draft.matchedRecentMemoryId,
+      matchedRecentMemoryTitle: draft.matchedRecentMemoryTitle,
+      remoteCoverImageUrl: draft.remoteCoverImageUrl,
+      imageSourceLabel: draft.imageSourceLabel,
+      sourceBadge: draft.sourceBadge,
+    };
+  }
+
   /**
    * Instant 0ms on-device intent & scenario classifier across all 10 life scenarios.
    * Combines photo OCR text + user voice note + photo EXIF location.
@@ -202,6 +281,23 @@ export class ContextEngineService {
   ): AiCaptureDraft {
     const combined: string = `${voiceNote} ${ocrText}`.trim();
     const locName: string = photoLocation?.locationName ?? '';
+    const baseDraft: AiCaptureDraft = ContextEngineService.inferCaptureDraftCore(
+      ocrText,
+      voiceNote,
+      photoLocation,
+      combined,
+      locName
+    );
+    return ContextEngineService.applyTemporalResolution(baseDraft, combined);
+  }
+
+  private static inferCaptureDraftCore(
+    ocrText: string,
+    voiceNote: string,
+    photoLocation: LocationContext | undefined,
+    combined: string,
+    locName: string
+  ): AiCaptureDraft {
 
     // 1. Parking spot (车位 / 停车场 / B2-086)
     const parkingSlotMatch: RegExpMatchArray | null = combined.match(PARKING_SLOT_CAPTURE_REGEX);
@@ -523,7 +619,7 @@ export class ContextEngineService {
             ? `截止 ${ai.expiryDate}`
             : base.urgencyBadge);
 
-    return {
+    const merged: AiCaptureDraft = {
       scenarioLabel: base.scenarioLabel,
       motivationTag: base.motivationTag,
       suggestedTitle: nextTitle,
@@ -533,6 +629,10 @@ export class ContextEngineService {
       spaceName: base.spaceName,
       isTemporary: base.isTemporary,
       urgencyBadge: nextUrgency,
+      eventAt: ai.eventAt ?? base.eventAt,
+      remindAt: ai.remindAt ?? base.remindAt,
+      expireArchiveAt: ai.expireArchiveAt ?? base.expireArchiveAt,
+      eventTimeRaw: base.eventTimeRaw,
       primaryActionLabel: base.primaryActionLabel,
       secondaryActionLabel: base.secondaryActionLabel,
       extractedCode: ai.pickupOrVoucherCode ?? base.extractedCode,
@@ -546,6 +646,8 @@ export class ContextEngineService {
       imageSourceLabel: base.imageSourceLabel,
       sourceBadge: badge,
     };
+    const timeText: string = `${ai.bookingDeadline ?? ''} ${ai.expiryDate ?? ''} ${ai.suggestedRemindHint ?? ''} ${nextTitle}`;
+    return ContextEngineService.applyTemporalResolution(merged, timeText);
   }
 
   /**
@@ -583,7 +685,7 @@ export class ContextEngineService {
       base.spaceName
     );
 
-    return {
+    const merged: AiCaptureDraft = {
       scenarioLabel: `${resp.motivationTag} · AI 动机引擎`,
       motivationTag: resp.motivationTag,
       suggestedTitle: resp.title.length > 0 ? resp.title : base.suggestedTitle,
@@ -597,6 +699,10 @@ export class ContextEngineService {
         resp.suggestedRemindHint !== null && resp.suggestedRemindHint.length > 0
           ? resp.suggestedRemindHint.slice(0, 10)
           : base.urgencyBadge,
+      eventAt: base.eventAt,
+      remindAt: base.remindAt,
+      expireArchiveAt: base.expireArchiveAt,
+      eventTimeRaw: base.eventTimeRaw,
       primaryActionLabel:
         cat === 'dining' || cat === 'travel'
           ? '导航去这里'
@@ -613,6 +719,8 @@ export class ContextEngineService {
       imageSourceLabel: imgSource,
       sourceBadge: resp.model.startsWith('openrouter-free') ? 'AI 动机理解 + 配图' : '智能动机理解',
     };
+    const timeText: string = `${resp.suggestedRemindHint ?? ''} ${resp.motivationSummary} ${resp.title}`;
+    return ContextEngineService.applyTemporalResolution(merged, timeText);
   }
 
   /**
@@ -633,7 +741,7 @@ export class ContextEngineService {
       ? 'AI 已看懂画面 (Qwen3.8)'
       : (vision.model.startsWith('zhipu:') ? 'AI 已看懂画面 (GLM-4V)' : 'AI 已看懂画面');
 
-    return {
+    const merged: AiCaptureDraft = {
       scenarioLabel: `${vision.motivationTag} · 视觉理解`,
       motivationTag: vision.motivationTag,
       suggestedTitle: vision.title.length > 0 ? vision.title : base.suggestedTitle,
@@ -647,6 +755,10 @@ export class ContextEngineService {
         vision.suggestedRemindHint !== null && vision.suggestedRemindHint.length > 0
           ? vision.suggestedRemindHint.slice(0, 10)
           : base.urgencyBadge,
+      eventAt: base.eventAt,
+      remindAt: base.remindAt,
+      expireArchiveAt: base.expireArchiveAt,
+      eventTimeRaw: base.eventTimeRaw,
       primaryActionLabel: cat === 'pickup' ? '复制码' : '去导航',
       secondaryActionLabel: '标记完成',
       extractedCode: base.extractedCode,
@@ -660,13 +772,27 @@ export class ContextEngineService {
       imageSourceLabel: '相册原图',
       sourceBadge: providerLabel,
     };
+    const timeText: string = `${vision.suggestedRemindHint ?? ''} ${vision.motivationSummary} ${vision.title}`;
+    return ContextEngineService.applyTemporalResolution(merged, timeText);
   }
 
   static classifyVoiceIntent(sentence: string): 'ask' | 'save' {
     return MemoryRecallEngine.classifyVoiceIntent(sentence);
   }
 
-  static smartSearchMemories(query: string, allMemories: MemoryCard[]): SmartSearchAnswer | null {
-    return MemoryRecallEngine.smartSearchMemories(query, allMemories);
+  static smartSearchMemories(
+    query: string,
+    allMemories: MemoryCard[],
+    frecencyMap?: Map<string, number>
+  ): SmartSearchAnswer | null {
+    return MemoryRecallEngine.smartSearchMemories(query, allMemories, frecencyMap);
+  }
+
+  static mergeRecallCandidates(
+    lexical: ScoredRecallCandidate[],
+    semantic: ScoredRecallCandidate[],
+    maxExtra: number = 8
+  ): ScoredRecallCandidate[] {
+    return MemoryRecallEngine.mergeRecallCandidates(lexical, semantic, maxExtra);
   }
 }

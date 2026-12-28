@@ -56,6 +56,9 @@ export interface ExtractedFields {
   expiryDate?: string;
   expiryYearConfirmed?: boolean;
   bookingDeadline?: string;
+  eventAt?: string;
+  remindAt?: string;
+  expireArchiveAt?: string;
   actionConditions?: string[];
   merchantOrPlace?: string;
   phoneNumber?: string;
@@ -100,6 +103,11 @@ export interface MemoryCard {
   primaryActionLabel: string;
   secondaryActionLabel: string;
   syncVersion: number;
+  createdAtMs?: number;
+  eventAt?: string;
+  remindAt?: string;
+  expireArchiveAt?: string;
+  eventTimeRaw?: string;
   capturedAt?: string;          // EXIF DateTimeOriginal or capture timestamp ("2026-10-03 14:22")
   capturedTimeLabel?: string;   // Friendly time/holiday label ("2026-10-03 · 国庆假期")
   updatedAtLabel: string;

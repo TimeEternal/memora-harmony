@@ -1,3 +1,4 @@
+import { IBestEmpty } from '@ibestservices/ibest-ui';
 import { MemoryCard } from '../model/MemoraModels';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import { MemoraTheme } from '../theme/MemoraTheme';
@@ -13,8 +14,8 @@ import { MemoryPhotoImage } from './MemoryPhotoImage';
 export struct NowRadarView {
   @Prop currentDistrict: string;
   @Prop currentGpsLabel: string;
-  @Prop urgentMemories: MemoryCard[];
-  @Prop nearbyMemories: MemoryCard[];
+  @Link urgentMemories: MemoryCard[];
+  @Link nearbyMemories: MemoryCard[];
 
   onOpenDetail: (card: MemoryCard) => void = () => {};
   onQuickAction: (card: MemoryCard, action: string) => void = () => {};
@@ -44,17 +45,26 @@ export struct NowRadarView {
         imgRadius: 12,
       })
     } else {
-      Column() {
-        Text(card.heroHeadline.slice(0, 4))
-          .fontSize(13)
+      Column({ space: 2 }) {
+        Text(MemoryFormatters.getCardBadgeTitle(card))
+          .fontSize(13.5)
           .fontWeight(FontWeight.Bold)
           .fontColor(card.heroAccentHex)
           .maxLines(1)
+        if (MemoryFormatters.getCardBadgeSub(card).length > 0) {
+          Text(MemoryFormatters.getCardBadgeSub(card))
+            .fontSize(10)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(card.heroAccentHex)
+            .opacity(0.72)
+            .maxLines(1)
+        }
       }
       .width(56)
       .height(56)
       .borderRadius(12)
       .backgroundColor(card.heroBgHex)
+      .border({ width: 0.5, color: '#14000000' })
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
     }
@@ -115,9 +125,10 @@ export struct NowRadarView {
     }
     .width('100%')
     .padding(12)
-    .borderRadius(16)
+    .borderRadius(MemoraTheme.RADIUS_CARD)
     .backgroundColor(MemoraTheme.BG_CARD)
     .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
+    .shadow({ radius: 14, color: MemoraTheme.SHADOW_CARD, offsetX: 0, offsetY: 5 })
     .stateStyles({
       normal: {
         .scale({ x: 1, y: 1 })
@@ -197,9 +208,14 @@ export struct NowRadarView {
           .width('100%')
         }
         .width('100%')
-        .padding(16)
-        .borderRadius(18)
-        .backgroundColor('#18191F')
+        .padding(18)
+        .borderRadius(22)
+        .linearGradient({
+          angle: 135,
+          colors: [['#121420', 0.0], ['#1D1930', 0.56], ['#122226', 1.0]],
+        })
+        .border({ width: 0.8, color: '#26FFFFFF' })
+        .shadow({ radius: 26, color: '#2B12131A', offsetX: 0, offsetY: 12 })
 
         // 2. Section A: Immediate Action (Temporary Parking / Pickup / Deadlines)
         if (this.urgentMemories.length > 0) {
@@ -245,19 +261,18 @@ export struct NowRadarView {
           .width('100%')
 
           if (this.nearbyMemories.length === 0) {
-            Column({ space: 6 }) {
-              Text('附近还没有关联地点的记忆')
-                .fontSize(13.5)
-                .fontColor(MemoraTheme.INK_SECONDARY)
-              Text('拍张带定位的照片或长按光球说一句，到达附近时会自动浮现在这里')
-                .fontSize(12)
-                .fontColor(MemoraTheme.INK_MUTED)
-                .textAlign(TextAlign.Center)
+            Column() {
+              IBestEmpty({
+                description: '附近还没有关联地点的记忆\n拍张带定位的照片或长按光球说一句，到达附近会自动浮现',
+                descriptionColor: MemoraTheme.INK_MUTED,
+                imageSize: 96,
+              })
             }
             .width('100%')
-            .padding(24)
-            .borderRadius(16)
+            .padding({ top: 12, bottom: 16 })
+            .borderRadius(MemoraTheme.RADIUS_CARD)
             .backgroundColor(MemoraTheme.BG_CARD)
+            .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
           } else {
             ForEach(this.nearbyMemories, (card: MemoryCard) => {
               this.ActionableCardRow(
@@ -270,10 +285,11 @@ export struct NowRadarView {
         }
         .width('100%')
       }
-      .padding({ left: MemoraTheme.PAGE_PADDING, right: MemoraTheme.PAGE_PADDING, top: 4, bottom: 24 })
+      .padding({ left: MemoraTheme.PAGE_PADDING, right: MemoraTheme.PAGE_PADDING, top: 4, bottom: MemoraTheme.DOCK_BOTTOM_CLEARANCE })
     }
     .width('100%')
     .height('100%')
+    .align(Alignment.TopStart)
     .scrollBar(BarState.Off)
   }
 }

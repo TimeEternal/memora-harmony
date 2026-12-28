@@ -23,6 +23,70 @@ export class MemoryFormatters {
     );
   }
 
+  static getCardBadgeTitle(card: MemoryCard): string {
+    if (card.privacy === 'local_only') {
+      return '私密';
+    }
+    if (card.visualKind === 'voucher') {
+      return card.aiFields?.amountPaid !== undefined ? card.heroHeadline.slice(0, 5) : '卡券';
+    }
+    if (card.category === 'pickup') {
+      return '取件';
+    }
+    if (card.category === 'notice') {
+      return '改期';
+    }
+    if (card.category === 'parking') {
+      return '车位';
+    }
+    if (card.category === 'ticket') {
+      return '票务';
+    }
+    if (card.category === 'medical') {
+      return '复查';
+    }
+    if (card.category === 'order') {
+      return '订单';
+    }
+    return '拾忆';
+  }
+
+  static getCardBadgeSub(card: MemoryCard): string {
+    if (card.privacy === 'local_only') {
+      return '本机';
+    }
+    if (card.visualKind === 'voucher') {
+      return '餐券';
+    }
+    if (card.category === 'pickup') {
+      const code: string | undefined = card.aiFields?.pickupOrVoucherCode;
+      if (code !== undefined && code.length > 0) {
+        const parts: string[] = code.split('-');
+        const tail: string = parts[parts.length - 1];
+        if (tail.length > 0) {
+          return tail;
+        }
+      }
+      return '驿站';
+    }
+    if (card.category === 'notice') {
+      return '通知';
+    }
+    if (card.category === 'parking') {
+      return (card.aiFields?.pickupOrVoucherCode ?? '停车').slice(0, 6);
+    }
+    if (card.category === 'ticket') {
+      return '入场';
+    }
+    if (card.category === 'medical') {
+      return '医嘱';
+    }
+    if (card.category === 'order') {
+      return '凭证';
+    }
+    return '';
+  }
+
   static getLocationSourceLabel(location?: LocationContext): string {
     if (location?.isLandmark) {
       return '景点 / 地标';
