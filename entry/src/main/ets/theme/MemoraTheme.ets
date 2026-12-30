@@ -22,7 +22,19 @@ export class MemoraTheme {
   static readonly INK_PRIMARY: string = '#141418';
   static readonly INK_SECONDARY: string = '#575B66';
   static readonly INK_MUTED: string = '#676C77';
+  static readonly INK_DISABLED: string = '#676C77';
   static readonly INK_ON_DARK: string = '#FFFFFF';
+  static readonly BG_DISABLED: string = '#E5E7EB';
+
+  // Semantic Typography Scale (vp)
+  static readonly FONT_CAPTION: number = 12;
+  static readonly FONT_BODY_SM: number = 13;
+  static readonly FONT_BODY: number = 14;
+  static readonly FONT_TITLE_SM: number = 15;
+  static readonly FONT_TITLE: number = 17;
+  static readonly FONT_HERO: number = 22;
+  static readonly LINE_HEIGHT_CAPTION: number = 17;
+  static readonly LINE_HEIGHT_BODY: number = 21;
 
   // Signature Micro-Accents (Used with strict restraint)
   static readonly ACCENT_CORAL: string = '#F43F5E';

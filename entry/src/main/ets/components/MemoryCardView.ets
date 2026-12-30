@@ -35,11 +35,11 @@ export struct MemoryCardView {
   private NonPhotoHero() {
     Column({ space: 6 }) {
       Text(this.resolveEyebrowLabel())
-        .fontSize(9.5)
+        .fontSize(MemoraTheme.FONT_CAPTION)
         .fontWeight(FontWeight.Bold)
         .letterSpacing(1.2)
         .fontColor(this.card.heroAccentHex)
-        .opacity(0.68)
+        .opacity(0.85)
         .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
         .borderRadius(MemoraTheme.RADIUS_PILL)
         .backgroundColor('#14000000')
@@ -54,7 +54,7 @@ export struct MemoryCardView {
         .maxLines(2)
 
       Text(this.card.heroSubline)
-        .fontSize(11)
+        .fontSize(MemoraTheme.FONT_CAPTION)
         .fontColor(MemoraTheme.INK_SECONDARY)
         .textAlign(TextAlign.Center)
         .maxLines(1)
@@ -107,7 +107,7 @@ export struct MemoryCardView {
                   ? `${this.card.location.businessDistrict.replace('商圈', '')} ${MemoryFormatters.formatDistance(this.card.location.distanceMeters)}`
                   : this.card.location.businessDistrict.replace('商圈', '')
               )
-                .fontSize(10)
+                .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(MemoraTheme.INK_ON_DARK)
                 .padding({ left: 8, right: 8, top: 4, bottom: 4 })
@@ -124,20 +124,20 @@ export struct MemoryCardView {
           Row() {
             if (this.card.urgencyBadge !== undefined) {
               Text(this.card.urgencyBadge)
-                .fontSize(10)
+                .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(MemoraTheme.INK_ON_DARK)
                 .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                 .borderRadius(MemoraTheme.RADIUS_PILL)
-                .backgroundColor(MemoraTheme.ACCENT_CORAL)
-                .shadow({ radius: 8, color: '#44F43F5E', offsetX: 0, offsetY: 3 })
+                .backgroundColor(MemoraTheme.CORAL_TEXT)
+                .shadow({ radius: 8, color: '#44BE123C', offsetX: 0, offsetY: 3 })
             }
 
             Blank()
 
             if (this.card.relatedMemoryIds !== undefined && this.card.relatedMemoryIds.length > 0) {
-              Text(`关联${this.card.relatedMemoryIds.length}`)
-                .fontSize(10)
+              Text($r('app.string.card_related_count', this.card.relatedMemoryIds.length))
+                .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(MemoraTheme.INK_ON_DARK)
                 .padding({ left: 7, right: 7, top: 3, bottom: 3 })
@@ -145,8 +145,8 @@ export struct MemoryCardView {
                 .backgroundColor(MemoraTheme.BG_DARK_GLASS)
                 .backgroundBlurStyle(BlurStyle.Thin)
             } else if (this.card.threadCount > 1) {
-              Text(`${this.card.threadCount}张`)
-                .fontSize(10)
+              Text($r('app.string.card_photo_count', this.card.threadCount))
+                .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(MemoraTheme.INK_ON_DARK)
                 .padding({ left: 7, right: 7, top: 3, bottom: 3 })
@@ -168,10 +168,10 @@ export struct MemoryCardView {
 
       Column({ space: 7 }) {
         Text(this.card.title)
-          .fontSize(13.5)
+          .fontSize(MemoraTheme.FONT_BODY)
           .fontWeight(FontWeight.Medium)
           .fontColor(MemoraTheme.INK_PRIMARY)
-          .lineHeight(19.5)
+          .lineHeight(MemoraTheme.LINE_HEIGHT_BODY)
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
@@ -187,14 +187,14 @@ export struct MemoryCardView {
                   ? MemoraTheme.INK_MUTED
                   : (this.card.isSharedSpace ? MemoraTheme.ACCENT_MINT : MemoraTheme.INK_PRIMARY)
               )
-            Text(this.card.privacy === 'local_only' ? '仅本机' : this.card.spaceName)
-              .fontSize(11)
+            Text(this.card.privacy === 'local_only' ? $r('app.string.card_local_only') : this.card.spaceName)
+              .fontSize(MemoraTheme.FONT_CAPTION)
               .fontColor(MemoraTheme.INK_MUTED)
               .maxLines(1)
           }
           Blank()
           Text(this.card.updatedAtLabel)
-            .fontSize(11)
+            .fontSize(MemoraTheme.FONT_CAPTION)
             .fontColor(MemoraTheme.INK_MUTED)
         }
         .width('100%')

@@ -35,7 +35,7 @@ export struct RankedRecallModal {
           Column({ space: 4 }) {
             Row({ space: 6 }) {
               Text('✦ AI 动机召回')
-                .fontSize(11.5)
+                .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(MemoraTheme.ACCENT_VIOLET)
                 .padding({ left: 8, right: 8, top: 3, bottom: 3 })
@@ -48,7 +48,7 @@ export struct RankedRecallModal {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
               Text('其实是想存 ›')
-                .fontSize(11.5)
+                .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(MemoraTheme.INK_PRIMARY)
                 .padding({ left: 9, right: 9, top: 4, bottom: 4 })
@@ -101,7 +101,7 @@ export struct RankedRecallModal {
               }
 
               Text(`最相关 · 匹配度 ${this.recallResult.candidates[0].matchPercent}%`)
-                .fontSize(11)
+                .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(MemoraTheme.INK_ON_DARK)
                 .padding({ left: 10, right: 10, top: 4, bottom: 4 })
@@ -123,7 +123,7 @@ export struct RankedRecallModal {
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                 if (this.recallResult.candidates[0].matchSource.length > 0) {
                   Text(this.recallResult.candidates[0].matchSource)
-                    .fontSize(10.5)
+                    .fontSize(MemoraTheme.FONT_CAPTION)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(MemoraTheme.ACCENT_MINT)
                     .padding({ left: 7, right: 7, top: 2, bottom: 2 })
@@ -245,7 +245,7 @@ export struct RankedRecallModal {
                     }
                     if (cand.matchSource.length > 0) {
                       Text(cand.isSemantic === true ? `${cand.matchSource} · 补充` : cand.matchSource)
-                        .fontSize(10)
+                        .fontSize(MemoraTheme.FONT_CAPTION)
                         .fontColor(MemoraTheme.ACCENT_VIOLET)
                     }
                   }
@@ -253,7 +253,7 @@ export struct RankedRecallModal {
                   .layoutWeight(1)
 
                   Text(`${cand.matchPercent}%`)
-                    .fontSize(11.5)
+                    .fontSize(MemoraTheme.FONT_CAPTION)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(MemoraTheme.ACCENT_MINT)
                     .padding({ left: 8, right: 8, top: 3, bottom: 3 })
@@ -481,7 +481,7 @@ export struct AccountLoginModal {
         Row({ space: 10 }) {
           Divider().layoutWeight(1).color(MemoraTheme.BORDER_HAIRLINE)
           Text('或手机号验证码登录')
-            .fontSize(11.5)
+            .fontSize(MemoraTheme.FONT_CAPTION)
             .fontColor(MemoraTheme.INK_MUTED)
           Divider().layoutWeight(1).color(MemoraTheme.BORDER_HAIRLINE)
         }
@@ -510,17 +510,17 @@ export struct AccountLoginModal {
               .enabled(this.smsCooldown === 0 && !this.isSendingSms)
               .fontColor(
                 this.smsCooldown > 0 || this.isSendingSms
-                  ? '#9CA3AF'
+                  ? MemoraTheme.INK_DISABLED
                   : MemoraTheme.INK_PRIMARY
               )
               .backgroundColor(
                 this.smsCooldown > 0 || this.isSendingSms
-                  ? '#E5E7EB'
+                  ? MemoraTheme.BG_DISABLED
                   : MemoraTheme.BG_CARD
               )
               .border({
                 width: 1,
-                color: this.smsCooldown > 0 || this.isSendingSms ? '#E5E7EB' : MemoraTheme.BORDER_STRONG,
+                color: this.smsCooldown > 0 || this.isSendingSms ? MemoraTheme.BG_DISABLED : MemoraTheme.BORDER_STRONG,
               })
               .borderRadius(12)
               .onClick(() => {
@@ -547,7 +547,7 @@ export struct AccountLoginModal {
               .fontWeight(FontWeight.Medium)
               .enabled(!this.isVerifyingSms)
               .fontColor(MemoraTheme.INK_ON_DARK)
-              .backgroundColor(this.isVerifyingSms ? '#9CA3AF' : MemoraTheme.INK_PRIMARY)
+              .backgroundColor(this.isVerifyingSms ? MemoraTheme.INK_DISABLED : MemoraTheme.INK_PRIMARY)
               .borderRadius(12)
               .onClick(() => {
                 this.onVerifySms();

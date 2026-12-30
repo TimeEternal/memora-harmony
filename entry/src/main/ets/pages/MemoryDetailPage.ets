@@ -336,7 +336,7 @@ struct MemoryDetailPage {
 
         if (this.card?.location?.latitude !== undefined && this.card?.location?.longitude !== undefined) {
           Text('精确坐标')
-            .fontSize(11)
+            .fontSize(MemoraTheme.FONT_CAPTION)
             .fontWeight(FontWeight.Medium)
             .fontColor(MemoraTheme.ACCENT_MINT)
             .padding({ left: 8, right: 8, top: 4, bottom: 4 })
@@ -372,7 +372,7 @@ struct MemoryDetailPage {
                   .fontColor(MemoraTheme.INK_PRIMARY)
                 if (opt.installed) {
                   Text('已安装')
-                    .fontSize(10.5)
+                    .fontSize(MemoraTheme.FONT_CAPTION)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(MemoraTheme.ACCENT_MINT)
                     .padding({ left: 6, right: 6, top: 2, bottom: 2 })
@@ -695,7 +695,7 @@ struct MemoryDetailPage {
                 Row({ space: 8 }) {
                   if (this.card.motivationTag !== undefined && this.card.motivationTag.length > 0) {
                     Text(`动机 · ${this.card.motivationTag}`)
-                      .fontSize(11.5)
+                      .fontSize(MemoraTheme.FONT_CAPTION)
                       .fontWeight(FontWeight.Bold)
                       .fontColor(MemoraTheme.ACCENT_VIOLET)
                       .padding({ left: 10, right: 10, top: 4, bottom: 4 })
@@ -704,7 +704,7 @@ struct MemoryDetailPage {
                   }
                   if (this.card.imageSourceLabel !== undefined && this.card.imageSourceLabel.length > 0) {
                     Text(this.card.imageSourceLabel)
-                      .fontSize(11)
+                      .fontSize(MemoraTheme.FONT_CAPTION)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(MemoraTheme.INK_SECONDARY)
                       .padding({ left: 9, right: 9, top: 4, bottom: 4 })
@@ -743,7 +743,7 @@ struct MemoryDetailPage {
                         .fontSize(14)
                         .fontColor(MemoraTheme.INK_MUTED)
                       Text(MemoryFormatters.getLocationSourceLabel(this.card.location))
-                        .fontSize(10.5)
+                        .fontSize(MemoraTheme.FONT_CAPTION)
                         .fontWeight(FontWeight.Medium)
                         .fontColor(
                           this.card.location.source === 'photo_exif'
@@ -785,7 +785,7 @@ struct MemoryDetailPage {
                       }
                       if (this.card.capturedTimeLabel !== undefined || this.card.location.photoTakenAt !== undefined) {
                         Text(`照片拍摄时间：${this.card.capturedTimeLabel ?? this.card.location.photoTakenAt}`)
-                          .fontSize(11.5)
+                          .fontSize(MemoraTheme.FONT_CAPTION)
                           .fontColor(MemoraTheme.INK_SECONDARY)
                       }
                     }
@@ -809,7 +809,7 @@ struct MemoryDetailPage {
                       .fontWeight(FontWeight.Medium)
                       .fontColor(MemoraTheme.INK_PRIMARY)
                     Text(this.geofenceEnabled ? '到达附近自动提醒你' : '已关闭')
-                      .fontSize(11.5)
+                      .fontSize(MemoraTheme.FONT_CAPTION)
                       .fontColor(this.geofenceEnabled ? MemoraTheme.ACCENT_MINT : MemoraTheme.INK_MUTED)
                   }
                   .alignItems(HorizontalAlign.Start)
@@ -887,7 +887,7 @@ struct MemoryDetailPage {
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
                         Text(`${rel.location?.locationName ?? rel.spaceName} · ${rel.updatedAtLabel}`)
-                          .fontSize(11.5)
+                          .fontSize(MemoraTheme.FONT_CAPTION)
                           .fontColor(MemoraTheme.INK_MUTED)
                       }
                       .alignItems(HorizontalAlign.Start)
@@ -1058,12 +1058,12 @@ struct MemoryDetailPage {
           Column({ space: 6 }) {
             Row({ space: 6 }) {
               Text('✦ 其他相关记忆')
-                .fontSize(11.5)
+                .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(MemoraTheme.ACCENT_VIOLET)
               if (this.recallQueryText.length > 0) {
                 Text(`“${this.recallQueryText}”`)
-                  .fontSize(11)
+                  .fontSize(MemoraTheme.FONT_CAPTION)
                   .fontColor(MemoraTheme.INK_MUTED)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1086,7 +1086,7 @@ struct MemoryDetailPage {
                     } else {
                       Column() {
                         Text(MemoryFormatters.getCardBadgeTitle(peer))
-                          .fontSize(11)
+                          .fontSize(MemoraTheme.FONT_CAPTION)
                           .fontWeight(FontWeight.Bold)
                           .fontColor(peer.heroAccentHex)
                       }
@@ -1108,7 +1108,7 @@ struct MemoryDetailPage {
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .constraintSize({ maxWidth: 132 })
                       Text(peer.location?.locationName ?? peer.spaceName)
-                        .fontSize(10.5)
+                        .fontSize(MemoraTheme.FONT_CAPTION)
                         .fontColor(MemoraTheme.INK_MUTED)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })

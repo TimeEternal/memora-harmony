@@ -155,6 +155,22 @@
     {
       "name": "orb_confirm",
       "value": "撤销并搜索"
+    },
+    {
+      "name": "orb_first_hint",
+      "value": "轻点记录，长按说话"
+    },
+    {
+      "name": "card_local_only",
+      "value": "仅本机"
+    },
+    {
+      "name": "card_related_count",
+      "value": "关联%1$d"
+    },
+    {
+      "name": "card_photo_count",
+      "value": "%1$d张"
     }
   ]
 }

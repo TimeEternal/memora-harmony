@@ -53,10 +53,10 @@ export struct NowRadarView {
           .maxLines(1)
         if (MemoryFormatters.getCardBadgeSub(card).length > 0) {
           Text(MemoryFormatters.getCardBadgeSub(card))
-            .fontSize(10)
+            .fontSize(MemoraTheme.FONT_CAPTION)
             .fontWeight(FontWeight.Medium)
             .fontColor(card.heroAccentHex)
-            .opacity(0.72)
+            .opacity(0.85)
             .maxLines(1)
         }
       }

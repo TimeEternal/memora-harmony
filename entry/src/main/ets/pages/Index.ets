@@ -161,6 +161,7 @@ struct Index {
   @State lastOrbSavedTitle: string = '';
   @State lastOrbSavedText: string = '';
   @State showOrbSwitchBanner: boolean = false;
+  @State showOrbFirstHint: boolean = true;
 
   // Dedicated Focused Modal States
   @State showCreateJoinSheet: boolean = false;
@@ -1640,7 +1641,7 @@ struct Index {
             Column({ space: 5 }) {
               Row({ space: 6 }) {
                 Text('✨ 拾忆直接回答')
-                  .fontSize(11)
+                  .fontSize(MemoraTheme.FONT_CAPTION)
                   .fontWeight(FontWeight.Bold)
                   .fontColor(MemoraTheme.ACCENT_MINT)
                   .padding({ left: 8, right: 8, top: 2, bottom: 2 })
@@ -1648,7 +1649,7 @@ struct Index {
                   .backgroundColor(MemoraTheme.ACCENT_MINT_SOFT)
                 Blank()
                 Text('点下方卡片看原图')
-                  .fontSize(11)
+                  .fontSize(MemoraTheme.FONT_CAPTION)
                   .fontColor(MemoraTheme.INK_MUTED)
               }
               .width('100%')
@@ -1666,7 +1667,7 @@ struct Index {
                 Row({ space: 6 }) {
                   ForEach(this.smartSearchAnswer.activeFilters, (tag: string) => {
                     Text(tag)
-                      .fontSize(10.5)
+                      .fontSize(MemoraTheme.FONT_CAPTION)
                       .fontColor(MemoraTheme.ACCENT_VIOLET)
                       .padding({ left: 7, right: 7, top: 2, bottom: 2 })
                       .borderRadius(MemoraTheme.RADIUS_PILL)
@@ -1970,7 +1971,7 @@ struct Index {
                   Row({ space: 6 }) {
                     ForEach(QUICK_ASK_CHIPS, (q: string) => {
                       Text(q)
-                        .fontSize(11.5)
+                        .fontSize(MemoraTheme.FONT_CAPTION)
                         .fontColor(MemoraTheme.INK_SECONDARY)
                         .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                         .borderRadius(MemoraTheme.RADIUS_PILL)
@@ -2173,7 +2174,7 @@ struct Index {
         Column({ space: 3 }) {
           this.DockStackedIcon(this.activeBottomTab === 'home')
           Text('拾忆')
-            .fontSize(11)
+            .fontSize(MemoraTheme.FONT_CAPTION)
             .fontWeight(this.activeBottomTab === 'home' ? FontWeight.Bold : FontWeight.Medium)
             .fontColor(this.activeBottomTab === 'home' ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
         }
@@ -2230,6 +2231,7 @@ struct Index {
         })
         .animation({ curve: curves.springMotion(0.32, 0.7) })
         .onClick(() => {
+          this.showOrbFirstHint = false;
           if (this.showCaptureSheet) {
             this.showCaptureSheet = false;
           } else {
@@ -2239,6 +2241,7 @@ struct Index {
         .gesture(
           LongPressGesture({ repeat: false, duration: 260 })
             .onAction(() => {
+              this.showOrbFirstHint = false;
               this.startGlobalOrbVoice();
             })
             .onActionEnd(() => {
@@ -2259,7 +2262,7 @@ struct Index {
         Column({ space: 3 }) {
           this.DockSpacesIcon(this.activeBottomTab === 'spaces')
           Text('空间')
-            .fontSize(11)
+            .fontSize(MemoraTheme.FONT_CAPTION)
             .fontWeight(this.activeBottomTab === 'spaces' ? FontWeight.Bold : FontWeight.Medium)
             .fontColor(this.activeBottomTab === 'spaces' ? MemoraTheme.INK_PRIMARY : MemoraTheme.INK_MUTED)
         }
@@ -2285,6 +2288,25 @@ struct Index {
       .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK)
       .border({ width: 1, color: '#D9FFFFFF' })
       .shadow({ radius: 28, color: MemoraTheme.SHADOW_FLOAT, offsetX: 0, offsetY: 12 })
+
+      // First-time discoverability hint above bottom orb
+      if (this.showOrbFirstHint && !this.showOrbSwitchBanner && !this.showGlobalVoiceOrb &&
+        !this.showCaptureSheet && !this.showRecallSheet) {
+        Text($r('app.string.orb_first_hint'))
+          .fontSize(MemoraTheme.FONT_CAPTION)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(MemoraTheme.INK_SECONDARY)
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .margin({ bottom: 86 })
+          .borderRadius(MemoraTheme.RADIUS_PILL)
+          .backgroundColor(MemoraTheme.BG_OVERLAY_FROST)
+          .backgroundBlurStyle(BlurStyle.Thin)
+          .border({ width: 0.5, color: MemoraTheme.BORDER_STRONG })
+          .shadow({ radius: 14, color: MemoraTheme.SHADOW_CARD, offsetX: 0, offsetY: 6 })
+          .onClick(() => {
+            this.showOrbFirstHint = false;
+          })
+      }
 
       // 1-Tap SAVE -> ASK Safety Net Pill
       if (this.showOrbSwitchBanner && !this.showGlobalVoiceOrb) {

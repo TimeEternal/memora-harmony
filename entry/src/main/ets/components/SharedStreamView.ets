@@ -136,7 +136,7 @@ export struct SharedStreamView {
                     .fontWeight(FontWeight.Bold)
                     .fontColor(MemoraTheme.INK_PRIMARY)
                   Text(`成员 ${activeSp.memberCount} 人 · 邀请码 ${activeSp.inviteCode ?? '未生成'}`)
-                    .fontSize(11.5)
+                    .fontSize(MemoraTheme.FONT_CAPTION)
                     .fontColor(MemoraTheme.INK_MUTED)
                 }
                 .alignItems(HorizontalAlign.Start)
@@ -184,7 +184,7 @@ export struct SharedStreamView {
               Row({ space: 8 }) {
                 Column() {
                   Text('我')
-                    .fontSize(10)
+                    .fontSize(MemoraTheme.FONT_CAPTION)
                     .fontWeight(FontWeight.Bold)
                     .fontColor(MemoraTheme.INK_ON_DARK)
                 }
@@ -201,7 +201,7 @@ export struct SharedStreamView {
                   .fontColor(MemoraTheme.INK_PRIMARY)
                 Blank()
                 Text(card.updatedAtLabel)
-                  .fontSize(11.5)
+                  .fontSize(MemoraTheme.FONT_CAPTION)
                   .fontColor(MemoraTheme.INK_MUTED)
               }
               .width('100%')
@@ -227,14 +227,14 @@ export struct SharedStreamView {
               if (card.location !== undefined) {
                 Row({ space: 6 }) {
                   Text(card.location.locationName)
-                    .fontSize(11.5)
+                    .fontSize(MemoraTheme.FONT_CAPTION)
                     .fontColor(MemoraTheme.INK_SECONDARY)
                     .padding({ left: 9, right: 9, top: 4, bottom: 4 })
                     .borderRadius(MemoraTheme.RADIUS_PILL)
                     .backgroundColor(MemoraTheme.BG_SUBTLE)
                   if (card.motivationTag !== undefined && card.motivationTag.length > 0) {
                     Text(card.motivationTag)
-                      .fontSize(11)
+                      .fontSize(MemoraTheme.FONT_CAPTION)
                       .fontColor(MemoraTheme.ACCENT_VIOLET)
                       .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                       .borderRadius(MemoraTheme.RADIUS_PILL)

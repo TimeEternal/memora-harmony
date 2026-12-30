@@ -183,7 +183,7 @@ export struct CaptureSheetView {
                 })
               } else {
                 Text('已存沙箱 · 支持多模态看图')
-                  .fontSize(11)
+                  .fontSize(MemoraTheme.FONT_CAPTION)
                   .fontColor(MemoraTheme.INK_MUTED)
               }
             }
@@ -256,10 +256,10 @@ export struct CaptureSheetView {
         if (this.nearbyLandmarkChoices.length > 1) {
           Scroll() {
             Row({ space: 6 }) {
-              Text('地标').fontSize(11).fontColor(MemoraTheme.INK_MUTED)
+              Text('地标').fontSize(MemoraTheme.FONT_CAPTION).fontColor(MemoraTheme.INK_MUTED)
               ForEach(this.nearbyLandmarkChoices, (poiName: string) => {
                 Text(poiName)
-                  .fontSize(11.5)
+                  .fontSize(MemoraTheme.FONT_CAPTION)
                   .fontWeight(
                     this.captureLocation?.locationName === poiName ? FontWeight.Bold : FontWeight.Normal
                   )
@@ -320,7 +320,7 @@ export struct CaptureSheetView {
             })
             Blank()
             Text(this.isAiAnalyzing ? '分析中…' : this.aiDraft.sourceBadge)
-              .fontSize(10.5)
+              .fontSize(MemoraTheme.FONT_CAPTION)
               .fontColor(MemoraTheme.INK_MUTED)
           }
           .width('100%')
@@ -342,7 +342,7 @@ export struct CaptureSheetView {
             if (this.captureVoiceText.trim().length === 0) {
               Button('采纳建议')
                 .height(30)
-                .fontSize(11.5)
+                .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(MemoraTheme.INK_ON_DARK)
                 .backgroundColor(MemoraTheme.BG_OBSIDIAN)
@@ -356,7 +356,7 @@ export struct CaptureSheetView {
             }
             Button('收起')
               .height(30)
-              .fontSize(11.5)
+              .fontSize(MemoraTheme.FONT_CAPTION)
               .fontColor(MemoraTheme.INK_SECONDARY)
               .backgroundColor(MemoraTheme.BG_CARD)
               .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
@@ -421,7 +421,7 @@ export struct CaptureSheetView {
               .fontWeight(FontWeight.Medium)
               .fontColor(MemoraTheme.INK_PRIMARY)
             Text('不上传云端，不发送给外部模型')
-              .fontSize(11)
+              .fontSize(MemoraTheme.FONT_CAPTION)
               .fontColor(MemoraTheme.INK_MUTED)
           }
           .alignItems(HorizontalAlign.Start)

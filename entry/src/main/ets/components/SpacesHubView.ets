@@ -99,7 +99,7 @@ export struct SpacesHubView {
             .width(12)
             .height(12)
             .borderRadius(6)
-            .backgroundColor('#0D9488')
+            .backgroundColor(MemoraTheme.ACCENT_MINT)
             .opacity(0.65)
           Column()
             .width(12)
@@ -160,7 +160,7 @@ export struct SpacesHubView {
         Column() {
           Row() {
             Text(sp.spaceType === 'shared' ? `共享 · ${sp.memberCount}人` : '个人')
-              .fontSize(10.5)
+              .fontSize(MemoraTheme.FONT_CAPTION)
               .fontWeight(FontWeight.Medium)
               .fontColor(MemoraTheme.INK_ON_DARK)
               .padding({ left: 8, right: 8, top: 3.5, bottom: 3.5 })
@@ -174,7 +174,7 @@ export struct SpacesHubView {
           Row() {
             Blank()
             Text(`${LocalMemoryRepository.getInstance().getSpaceMemoryCount(sp.spaceId)} 条`)
-              .fontSize(10.5)
+              .fontSize(MemoraTheme.FONT_CAPTION)
               .fontWeight(FontWeight.Medium)
               .fontColor(MemoraTheme.INK_ON_DARK)
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
@@ -206,7 +206,7 @@ export struct SpacesHubView {
           Row() {
             Column() {
               Text('我')
-                .fontSize(9.5)
+                .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(MemoraTheme.INK_ON_DARK)
             }
@@ -239,7 +239,7 @@ export struct SpacesHubView {
 
           if (sp.spaceType === 'shared' && sp.inviteCode !== undefined) {
             Text(`码 ${sp.inviteCode}`)
-              .fontSize(10.5)
+              .fontSize(MemoraTheme.FONT_CAPTION)
               .fontWeight(FontWeight.Medium)
               .fontColor(MemoraTheme.INK_SECONDARY)
               .padding({ left: 7, right: 7, top: 3, bottom: 3 })
@@ -251,7 +251,7 @@ export struct SpacesHubView {
               })
           } else {
             Text('默认')
-              .fontSize(11)
+              .fontSize(MemoraTheme.FONT_CAPTION)
               .fontColor(MemoraTheme.INK_MUTED)
           }
         }
@@ -391,7 +391,7 @@ export struct SpacesHubView {
                   .fontWeight(FontWeight.Bold)
                   .fontColor(MemoraTheme.INK_PRIMARY)
                 Text('有效记忆')
-                  .fontSize(11.5)
+                  .fontSize(MemoraTheme.FONT_CAPTION)
                   .fontColor(MemoraTheme.INK_MUTED)
               }
               .layoutWeight(1)
@@ -408,7 +408,7 @@ export struct SpacesHubView {
                   .fontWeight(FontWeight.Bold)
                   .fontColor(MemoraTheme.INK_PRIMARY)
                 Text('协作空间')
-                  .fontSize(11.5)
+                  .fontSize(MemoraTheme.FONT_CAPTION)
                   .fontColor(MemoraTheme.INK_MUTED)
               }
               .layoutWeight(1)
@@ -421,7 +421,7 @@ export struct SpacesHubView {
                   .fontWeight(FontWeight.Bold)
                   .fontColor(MemoraTheme.ACCENT_MINT)
                 Text('已关联地点')
-                  .fontSize(11.5)
+                  .fontSize(MemoraTheme.FONT_CAPTION)
                   .fontColor(MemoraTheme.INK_MUTED)
               }
               .layoutWeight(1)
@@ -476,7 +476,7 @@ export struct SpacesHubView {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(MemoraTheme.INK_SECONDARY)
                   Text('与家人朋友共享')
-                    .fontSize(11)
+                    .fontSize(MemoraTheme.FONT_CAPTION)
                     .fontColor(MemoraTheme.INK_MUTED)
                 }
                 .width('100%')

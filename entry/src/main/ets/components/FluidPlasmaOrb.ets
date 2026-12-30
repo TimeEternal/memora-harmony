@@ -107,6 +107,15 @@ export struct FluidPlasmaOrb {
         amp: 7,
       };
     }
+    if (this.orbState === 'saved') {
+      return {
+        c1: [16, 185, 129],
+        c2: [45, 212, 191],
+        c3: [56, 189, 248],
+        speed: 0.95,
+        amp: 5,
+      };
+    }
     return {
       c1: [139, 92, 246],
       c2: [20, 184, 166],
@@ -170,7 +179,8 @@ export struct FluidPlasmaOrb {
     }
     const cfg: PlasmaStateConfig = this.resolveStateConfig();
     const time: number = this.phase;
-    const s: number = unit / 146;
+    const breath: number = this.orbState === 'idle' ? 1 + Math.sin(time * 1.4) * 0.045 : 1;
+    const s: number = (unit / 146) * breath;
     const cx: number = unit / 2;
     const cy: number = unit / 2;
 
