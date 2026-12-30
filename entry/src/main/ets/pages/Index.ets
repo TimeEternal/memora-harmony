@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { curves, promptAction, router } from '@kit.ArkUI';
-import { IBestEmpty } from '@ibestservices/ibest-ui';
+import { IBestDialogUtil, IBestEmpty } from '@ibestservices/ibest-ui';
 import { CaptureSheetView } from '../components/CaptureSheetView';
 import { FluidPlasmaOrb } from '../components/FluidPlasmaOrb';
 import {
@@ -317,7 +317,10 @@ struct Index {
         m.category === 'parking' ||
         (m.urgencyBadge !== undefined && m.urgencyBadge.length > 0)
     );
-    const nearby: MemoryCard[] = nonPrivate.filter((m: MemoryCard) => m.location !== undefined);
+    const urgentIds = new Set<string>(this.nowUrgentMemories.map((m: MemoryCard) => m.memoryId));
+    const nearby: MemoryCard[] = nonPrivate.filter(
+      (m: MemoryCard) => m.location !== undefined && !urgentIds.has(m.memoryId)
+    );
     nearby.sort((a: MemoryCard, b: MemoryCard) => {
       const da: number = a.location?.distanceMeters ?? 999999;
       const db: number = b.location?.distanceMeters ?? 999999;
@@ -2213,6 +2216,10 @@ struct Index {
         }
         .width(60)
         .height(60)
+        .accessibilityGroup(true)
+        .accessibilityText(this.isGlobalOrbProcessing ? $r('app.string.orb_processing') :
+          (this.showGlobalVoiceOrb ? $r('app.string.orb_recording') : $r('app.string.orb_capture')))
+        .accessibilityDescription($r('app.string.orb_gesture'))
         .stateStyles({
           normal: {
             .scale({ x: 1, y: 1 })
@@ -2291,9 +2298,23 @@ struct Index {
               clearTimeout(this.orbSwitchBannerTimerId);
               this.orbSwitchBannerTimerId = -1;
             }
-            LocalMemoryRepository.getInstance().deleteMemory(savedId);
-            this.refreshFeed();
-            this.executeGlobalOrbIntent(qText, 'ask');
+            const resources = this.getUIContext().getHostContext()!.resourceManager;
+            IBestDialogUtil.open({
+              title: resources.getStringSync($r('app.string.orb_undo_title').id),
+              message: resources.getStringSync($r('app.string.orb_undo_message').id),
+              theme: 'round-button',
+              showCancelButton: true,
+              cancelButtonText: resources.getStringSync($r('app.string.orb_keep').id),
+              confirmButtonText: resources.getStringSync($r('app.string.orb_confirm').id),
+              confirmButtonBgColor: MemoraTheme.CORAL_TEXT,
+              confirmButtonColor: MemoraTheme.INK_ON_DARK,
+              dialogBorderRadius: 22,
+              onConfirm: () => {
+                LocalMemoryRepository.getInstance().deleteMemory(savedId);
+                this.refreshFeed();
+                this.executeGlobalOrbIntent(qText, 'ask');
+              },
+            });
           },
         })
       }

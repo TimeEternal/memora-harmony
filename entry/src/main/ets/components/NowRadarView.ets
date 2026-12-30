@@ -21,18 +21,18 @@ export struct NowRadarView {
   onQuickAction: (card: MemoryCard, action: string) => void = () => {};
   onRefreshLocation: () => void = () => {};
 
-  private getTimeGreeting(): string {
+  private getTimeGreeting(): Resource {
     const h: number = new Date().getHours();
     if (h < 11) {
-      return '上午好 · 帮你盯紧今天的待办与预约';
+      return $r('app.string.now_morning');
     }
     if (h < 14) {
-      return '午间好 · 看看附近收藏的餐厅与取件';
+      return $r('app.string.now_noon');
     }
     if (h < 18) {
-      return '下午好 · 下班前记得顺手处理临时卡片';
+      return $r('app.string.now_afternoon');
     }
-    return '傍晚好 · 适合安排晚饭打卡与顺路取件';
+    return $r('app.string.now_evening');
   }
 
   @Builder
@@ -70,38 +70,51 @@ export struct NowRadarView {
     }
   }
 
+  private cardContext(card: MemoryCard, isUrgent: boolean): string {
+    const place = card.location?.locationName || card.userNote;
+    if (!isUrgent || card.location?.distanceMeters === undefined) {
+      return place;
+    }
+    const distance = MemoryFormatters.formatDistance(card.location.distanceMeters, '');
+    return place.length > 0 ? `${distance} · ${place}` : distance;
+  }
+
   @Builder
-  private ActionableCardRow(card: MemoryCard, accentTag: string, isUrgent: boolean) {
+  private ActionableCardRow(card: MemoryCard, accentTag: ResourceStr, isUrgent: boolean) {
     Row({ space: 12 }) {
       this.CardThumbnail(card)
 
       Column({ space: 4 }) {
         Row({ space: 6 }) {
           Text(accentTag)
-            .fontSize(10.5)
+            .fontSize(12)
             .fontWeight(FontWeight.Bold)
-            .fontColor(isUrgent ? MemoraTheme.ACCENT_CORAL : MemoraTheme.ACCENT_MINT)
+            .fontColor(isUrgent ? MemoraTheme.CORAL_TEXT : MemoraTheme.MINT_TEXT)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .padding({ left: 7, right: 7, top: 2, bottom: 2 })
             .borderRadius(MemoraTheme.RADIUS_PILL)
             .backgroundColor(isUrgent ? MemoraTheme.ACCENT_CORAL_SOFT : MemoraTheme.ACCENT_MINT_SOFT)
 
           if (card.motivationTag !== undefined && card.motivationTag.length > 0) {
             Text(card.motivationTag)
-              .fontSize(10.5)
+              .layoutWeight(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .fontSize(12)
               .fontColor(MemoraTheme.INK_MUTED)
               .maxLines(1)
           }
         }
 
         Text(card.title)
-          .fontSize(14.5)
+          .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor(MemoraTheme.INK_PRIMARY)
-          .maxLines(1)
+          .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
 
-        Text(card.location?.locationName ?? card.userNote)
+        Text(this.cardContext(card, isUrgent))
           .fontSize(12)
           .fontColor(MemoraTheme.INK_SECONDARY)
           .maxLines(1)
@@ -112,8 +125,8 @@ export struct NowRadarView {
       .layoutWeight(1)
 
       Button(card.primaryActionLabel)
-        .height(32)
-        .fontSize(12)
+        .height(MemoraTheme.ACTION_HEIGHT)
+        .fontSize(13)
         .fontWeight(FontWeight.Medium)
         .fontColor(MemoraTheme.INK_ON_DARK)
         .backgroundColor(MemoraTheme.INK_PRIMARY)
@@ -155,14 +168,17 @@ export struct NowRadarView {
               .height(8)
               .borderRadius(4)
               .backgroundColor(MemoraTheme.ACCENT_MINT)
-            Text(`此刻感知 · ${this.currentDistrict}`)
+            Text($r('app.string.now_district', this.currentDistrict))
               .fontSize(13)
               .fontWeight(FontWeight.Bold)
               .fontColor(MemoraTheme.INK_ON_DARK)
-            Blank()
-            Text('刷新定位 ›')
-              .fontSize(11.5)
-              .fontColor('#A1A6B3')
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text($r('app.string.now_refresh'))
+              .height(MemoraTheme.ACTION_HEIGHT)
+              .fontSize(12)
+              .fontColor(MemoraTheme.INK_MUTED_ON_DARK)
               .onClick(() => {
                 HapticFeedback.lightTap();
                 this.onRefreshLocation();
@@ -181,29 +197,29 @@ export struct NowRadarView {
               Text(`${this.urgentMemories.length}`)
                 .fontSize(19)
                 .fontWeight(FontWeight.Bold)
-                .fontColor('#FF6B81')
-              Text('待办 / 临时')
-                .fontSize(11)
-                .fontColor('#A1A6B3')
+                .fontColor(MemoraTheme.CORAL_ON_DARK)
+              Text($r('app.string.now_todos'))
+                .fontSize(12)
+                .fontColor(MemoraTheme.INK_MUTED_ON_DARK)
             }
             .layoutWeight(1)
             .padding({ top: 8, bottom: 8 })
             .borderRadius(12)
-            .backgroundColor('#1FFFFFFF')
+            .backgroundColor(MemoraTheme.BG_STAT_ON_DARK)
 
             Column({ space: 2 }) {
               Text(`${this.nearbyMemories.length}`)
                 .fontSize(19)
                 .fontWeight(FontWeight.Bold)
-                .fontColor('#5EEAD4')
-              Text('附近记忆')
-                .fontSize(11)
-                .fontColor('#A1A6B3')
+                .fontColor(MemoraTheme.MINT_ON_DARK)
+              Text($r('app.string.now_nearby'))
+                .fontSize(12)
+                .fontColor(MemoraTheme.INK_MUTED_ON_DARK)
             }
             .layoutWeight(1)
             .padding({ top: 8, bottom: 8 })
             .borderRadius(12)
-            .backgroundColor('#1FFFFFFF')
+            .backgroundColor(MemoraTheme.BG_STAT_ON_DARK)
           }
           .width('100%')
         }
@@ -212,21 +228,21 @@ export struct NowRadarView {
         .borderRadius(22)
         .linearGradient({
           angle: 135,
-          colors: [['#121420', 0.0], ['#1D1930', 0.56], ['#122226', 1.0]],
+          colors: [[MemoraTheme.RADAR_START, 0.0], [MemoraTheme.RADAR_MIDDLE, 0.56], [MemoraTheme.RADAR_END, 1.0]],
         })
-        .border({ width: 0.8, color: '#26FFFFFF' })
-        .shadow({ radius: 26, color: '#2B12131A', offsetX: 0, offsetY: 12 })
+        .border({ width: 0.8, color: MemoraTheme.BORDER_ON_DARK })
+        .shadow({ radius: 26, color: MemoraTheme.SHADOW_RADAR, offsetX: 0, offsetY: 12 })
 
         // 2. Section A: Immediate Action (Temporary Parking / Pickup / Deadlines)
         if (this.urgentMemories.length > 0) {
           Column({ space: 10 }) {
             Row() {
-              Text('立刻处理 · 临时与临近截止')
+              Text($r('app.string.now_urgent_title'))
                 .fontSize(14)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(MemoraTheme.INK_PRIMARY)
               Blank()
-              Text(`${this.urgentMemories.length} 项`)
+              Text($r('app.string.now_count', this.urgentMemories.length))
                 .fontSize(12)
                 .fontColor(MemoraTheme.INK_MUTED)
             }
@@ -235,10 +251,10 @@ export struct NowRadarView {
             ForEach(this.urgentMemories, (card: MemoryCard) => {
               this.ActionableCardRow(
                 card,
-                card.urgencyBadge ?? (card.lifecycle === 'temp' ? '临时卡片' : '待处理'),
+                card.urgencyBadge ?? (card.lifecycle === 'temp' ? $r('app.string.now_temp') : $r('app.string.now_pending')),
                 true
               )
-            }, (card: MemoryCard) => `now_urg_${card.memoryId}_${card.syncVersion}`)
+            }, (card: MemoryCard) => `now_urg_${card.memoryId}_${card.syncVersion}_${card.location?.distanceMeters}`)
           }
           .width('100%')
         }
@@ -246,13 +262,13 @@ export struct NowRadarView {
         // 3. Section B: Nearby Memories Sorted by Distance
         Column({ space: 10 }) {
           Row() {
-            Text('你附近的记忆 · 按距离排序')
+            Text($r('app.string.now_nearby_title'))
               .fontSize(14)
               .fontWeight(FontWeight.Bold)
               .fontColor(MemoraTheme.INK_PRIMARY)
             Blank()
             Text(this.currentGpsLabel)
-              .fontSize(11.5)
+              .fontSize(12)
               .fontColor(MemoraTheme.INK_MUTED)
               .maxLines(1)
               .constraintSize({ maxWidth: 150 })
@@ -263,7 +279,8 @@ export struct NowRadarView {
           if (this.nearbyMemories.length === 0) {
             Column() {
               IBestEmpty({
-                description: '附近还没有关联地点的记忆\n拍张带定位的照片或长按光球说一句，到达附近会自动浮现',
+                description: this.urgentMemories.length > 0 ? $r('app.string.now_other_empty') :
+                  $r('app.string.now_empty'),
                 descriptionColor: MemoraTheme.INK_MUTED,
                 imageSize: 96,
               })
@@ -277,10 +294,10 @@ export struct NowRadarView {
             ForEach(this.nearbyMemories, (card: MemoryCard) => {
               this.ActionableCardRow(
                 card,
-                MemoryFormatters.formatDistance(card.location?.distanceMeters, '已开围栏'),
+                MemoryFormatters.formatDistance(card.location?.distanceMeters, this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.now_geofence').id)),
                 false
               )
-            }, (card: MemoryCard) => `now_near_${card.memoryId}_${card.syncVersion}`)
+            }, (card: MemoryCard) => `now_near_${card.memoryId}_${card.syncVersion}_${card.location?.distanceMeters}`)
           }
         }
         .width('100%')

@@ -21,13 +21,15 @@ export class MemoraTheme {
   // Ink Typography
   static readonly INK_PRIMARY: string = '#141418';
   static readonly INK_SECONDARY: string = '#575B66';
-  static readonly INK_MUTED: string = '#8B8F9A';
+  static readonly INK_MUTED: string = '#676C77';
   static readonly INK_ON_DARK: string = '#FFFFFF';
 
   // Signature Micro-Accents (Used with strict restraint)
   static readonly ACCENT_CORAL: string = '#F43F5E';
   static readonly ACCENT_CORAL_SOFT: string = '#FFF1F2';
   static readonly ACCENT_MINT: string = '#0D9488';
+  static readonly MINT_TEXT: string = '#0F766E';
+  static readonly CORAL_TEXT: string = '#BE123C';
   static readonly ACCENT_MINT_SOFT: string = '#E6F7F5';
   static readonly ACCENT_AMBER: string = '#D97706';
   static readonly ACCENT_AMBER_SOFT: string = '#FEF3C7';
@@ -35,6 +37,20 @@ export class MemoraTheme {
   static readonly ACCENT_VIOLET_SOFT: string = '#F3EEFF';
   static readonly ACCENT_BLUE: string = '#2563EB';
   static readonly ACCENT_BLUE_SOFT: string = '#EFF6FF';
+
+  // Radar and voice overlay
+  static readonly BORDER_FROST: string = '#F0FFFFFF';
+  static readonly BG_VOICE_GLASS: string = '#CCFFFFFF';
+  static readonly INK_MUTED_ON_DARK: string = '#A1A6B3';
+  static readonly CORAL_ON_DARK: string = '#FF6B81';
+  static readonly MINT_ON_DARK: string = '#5EEAD4';
+  static readonly BG_STAT_ON_DARK: string = '#1FFFFFFF';
+  static readonly RADAR_START: string = '#121420';
+  static readonly RADAR_MIDDLE: string = '#1D1930';
+  static readonly RADAR_END: string = '#122226';
+  static readonly BORDER_ON_DARK: string = '#26FFFFFF';
+  static readonly SHADOW_RADAR: string = '#2B12131A';
+  static readonly ACTION_HEIGHT: number = 44;
 
   // Radii
   static readonly RADIUS_CARD: number = 18;

@@ -23,6 +23,138 @@
     {
       "name": "perm_media_location_reason",
       "value": "用于读取你选中照片自带的拍摄地理位置信息，自动关联地点与附近记忆"
+    },
+    {
+      "name": "now_morning",
+      "value": "上午好 · 帮你盯紧今天的待办与预约"
+    },
+    {
+      "name": "now_noon",
+      "value": "午间好 · 看看附近收藏的餐厅与取件"
+    },
+    {
+      "name": "now_afternoon",
+      "value": "下午好 · 下班前记得顺手处理临时卡片"
+    },
+    {
+      "name": "now_evening",
+      "value": "傍晚好 · 适合安排晚饭打卡与顺路取件"
+    },
+    {
+      "name": "now_refresh",
+      "value": "刷新定位 ›"
+    },
+    {
+      "name": "now_todos",
+      "value": "待办 / 临时"
+    },
+    {
+      "name": "now_nearby",
+      "value": "其他附近记忆"
+    },
+    {
+      "name": "now_urgent_title",
+      "value": "立刻处理 · 临时与临近截止"
+    },
+    {
+      "name": "now_temp",
+      "value": "临时卡片"
+    },
+    {
+      "name": "now_pending",
+      "value": "待处理"
+    },
+    {
+      "name": "now_nearby_title",
+      "value": "附近 · 距离从近到远"
+    },
+    {
+      "name": "now_other_empty",
+      "value": "暂无其他关联地点的记忆"
+    },
+    {
+      "name": "now_empty",
+      "value": "暂无关联地点的记忆\n轻点光球添加照片，或长按说话记录"
+    },
+    {
+      "name": "now_geofence",
+      "value": "已开围栏"
+    },
+    {
+      "name": "now_district",
+      "value": "此刻感知 · %1$s"
+    },
+    {
+      "name": "now_count",
+      "value": "%1$d 项"
+    },
+    {
+      "name": "orb_undo_search",
+      "value": "撤销保存并搜索"
+    },
+    {
+      "name": "orb_recall",
+      "value": "正在语义召回记忆…"
+    },
+    {
+      "name": "orb_understanding",
+      "value": "正在理解动机并配图…"
+    },
+    {
+      "name": "orb_listening",
+      "value": "正在聆听 · 松开自动判断"
+    },
+    {
+      "name": "orb_thinking",
+      "value": "思考中"
+    },
+    {
+      "name": "orb_save",
+      "value": "存记忆"
+    },
+    {
+      "name": "orb_ask",
+      "value": "问记忆"
+    },
+    {
+      "name": "orb_example",
+      "value": "试试说：“明天去吃海底捞” 或 “烧烤店叫什么？”"
+    },
+    {
+      "name": "orb_saved",
+      "value": "已存《%1$s》"
+    },
+    {
+      "name": "orb_processing",
+      "value": "正在处理语音"
+    },
+    {
+      "name": "orb_recording",
+      "value": "录音中，松开结束"
+    },
+    {
+      "name": "orb_capture",
+      "value": "记录记忆"
+    },
+    {
+      "name": "orb_gesture",
+      "value": "点按打开记录面板，长按说话，松开结束"
+    },
+    {
+      "name": "orb_undo_title",
+      "value": "撤销刚才的保存并搜索？"
+    },
+    {
+      "name": "orb_undo_message",
+      "value": "将移除刚保存的记忆，并用这段语音的内容搜索。"
+    },
+    {
+      "name": "orb_keep",
+      "value": "保留记忆"
+    },
+    {
+      "name": "orb_confirm",
+      "value": "撤销并搜索"
     }
   ]
 }

@@ -20,17 +20,18 @@ export struct OrbSwitchBanner {
         .height(7)
         .borderRadius(4)
         .backgroundColor(MemoraTheme.ACCENT_MINT)
-      Text(`已存《${this.savedTitle}》`)
+      Text($r('app.string.orb_saved', this.savedTitle))
         .fontSize(12.5)
         .fontWeight(FontWeight.Medium)
         .fontColor(MemoraTheme.INK_PRIMARY)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
-      Text('其实是想找？去搜索 ›')
+      Text($r('app.string.orb_undo_search'))
         .fontSize(12)
         .fontWeight(FontWeight.Bold)
-        .fontColor(MemoraTheme.ACCENT_MINT)
+        .fontColor(MemoraTheme.MINT_TEXT)
+        .height(MemoraTheme.ACTION_HEIGHT)
         .padding({ left: 10, right: 10, top: 5, bottom: 5 })
         .borderRadius(MemoraTheme.RADIUS_PILL)
         .backgroundColor(MemoraTheme.ACCENT_MINT_SOFT)
@@ -43,10 +44,10 @@ export struct OrbSwitchBanner {
     .padding({ left: 14, right: 9, top: 9, bottom: 9 })
     .margin({ bottom: 92 })
     .borderRadius(MemoraTheme.RADIUS_PILL)
-    .backgroundColor('#D9FFFFFF')
+    .backgroundColor(MemoraTheme.BG_OVERLAY_FROST)
     .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK)
-    .border({ width: 1, color: '#F0FFFFFF' })
-    .shadow({ radius: 22, color: '#2212131A', offsetX: 0, offsetY: 10 })
+    .border({ width: 1, color: MemoraTheme.BORDER_FROST })
+    .shadow({ radius: 22, color: MemoraTheme.SHADOW_FLOAT, offsetX: 0, offsetY: 10 })
     .transition(
       TransitionEffect.OPACITY.animation({ curve: curves.springMotion(0.32, 0.78) })
         .combine(TransitionEffect.translate({ y: 14 }))
@@ -75,21 +76,21 @@ export struct GlobalVoiceOrbCapsule {
     return 'ask';
   }
 
-  private resolveHeadline(): string {
+  private resolveHeadline(): Resource {
     if (this.isProcessing) {
-      return this.intent === 'ask' ? '正在语义召回记忆…' : '正在理解动机并配图…';
+      return this.intent === 'ask' ? $r('app.string.orb_recall') : $r('app.string.orb_understanding');
     }
-    return '正在聆听 · 松开自动判断';
+    return $r('app.string.orb_listening');
   }
 
-  private resolveBadgeText(): string {
+  private resolveBadgeText(): Resource {
     if (this.isProcessing) {
-      return '思考中';
+      return $r('app.string.orb_thinking');
     }
     if (this.intent === 'save') {
-      return '存记忆';
+      return $r('app.string.orb_save');
     }
-    return '问记忆';
+    return $r('app.string.orb_ask');
   }
 
   private resolveBadgeBg(): string {
@@ -107,7 +108,7 @@ export struct GlobalVoiceOrbCapsule {
       return MemoraTheme.ACCENT_VIOLET;
     }
     if (this.intent === 'save') {
-      return '#E11D48';
+      return MemoraTheme.CORAL_TEXT;
     }
     return MemoraTheme.ACCENT_MINT;
   }
@@ -133,7 +134,7 @@ export struct GlobalVoiceOrbCapsule {
             .layoutWeight(1)
 
           Text(this.resolveBadgeText())
-            .fontSize(10.5)
+            .fontSize(12)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.resolveBadgeColor())
             .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
@@ -145,10 +146,10 @@ export struct GlobalVoiceOrbCapsule {
         Text(
           this.spokenText.length > 0
             ? this.spokenText
-            : '试试说：“明天去吃海底捞” 或 “烧烤店叫什么？”'
+            : $r('app.string.orb_example')
         )
           .fontSize(12.5)
-          .fontColor('#4E525E')
+          .fontColor(MemoraTheme.INK_SECONDARY)
           .lineHeight(17.5)
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -166,10 +167,10 @@ export struct GlobalVoiceOrbCapsule {
     .padding({ left: 8, right: 16, top: 10, bottom: 10 })
     .margin({ bottom: 92 })
     .borderRadius(28)
-    .backgroundColor('#CCFFFFFF')
+    .backgroundColor(MemoraTheme.BG_VOICE_GLASS)
     .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK)
-    .border({ width: 1, color: '#F0FFFFFF' })
-    .shadow({ radius: 28, color: '#2212131A', offsetX: 0, offsetY: 12 })
+    .border({ width: 1, color: MemoraTheme.BORDER_FROST })
+    .shadow({ radius: 28, color: MemoraTheme.SHADOW_FLOAT, offsetX: 0, offsetY: 12 })
     .transition(
       TransitionEffect.OPACITY.animation({ curve: curves.springMotion(0.32, 0.76) })
         .combine(TransitionEffect.translate({ y: 20 }))
