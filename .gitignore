@@ -4,9 +4,9 @@
 .sign/
 oh_modules/
 entry/oh_modules/
-build/
-entry/build/
-dist/
+/build/
+/entry/build/
+/dist/
 local.properties
 *.hap
 *.app
@@ -15,6 +15,17 @@ local.properties
 *.p7b
 *.cer
 *.csr
+
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
 
 # Secrets & local env
 .env

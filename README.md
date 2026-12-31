@@ -2,17 +2,18 @@
   <img src="./AppScope/resources/base/media/app_icon.png" width="112" height="112" alt="拾忆 Memora 应用图标" />
 </p>
 
-# 拾忆 Memora（原生鸿蒙客户端）
+# 拾忆 Memora（HarmonyOS 7 + Android 双端客户端）
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Build & Release Memora HarmonyOS](https://github.com/TimeEternal/memora-harmony/actions/workflows/build.yml/badge.svg)](https://github.com/TimeEternal/memora-harmony/actions/workflows/build.yml)
+[![Build & Release Memora](https://github.com/TimeEternal/memora-harmony/actions/workflows/build.yml/badge.svg)](https://github.com/TimeEternal/memora-harmony/actions/workflows/build.yml)
 [![HarmonyOS 7.0+](https://img.shields.io/badge/HarmonyOS%207.0%2B-API%2026%20%7C%20ArkTS-0A59F7?logo=harmonyos&logoColor=white)](https://developer.huawei.com/consumer/cn/harmonyos/)
+[![Android 8.0+](https://img.shields.io/badge/Android%208.0%2B-API%2026%20%7C%20Compose-3DDC84?logo=android&logoColor=white)](https://developer.android.com/compose)
 [![Companion Server](https://img.shields.io/badge/Server-memora--server-FF9900?logo=amazonwebservices&logoColor=white)](https://github.com/TimeEternal/memora-server)
 
 **随手一拾，随时可忆。**  
-拾忆（Memora）是一款**仅支持 HarmonyOS 7.0+（API 26 / OpenHarmony 7.0，ArkTS / ArkUI）**的个人生活记忆中心与主动召回助手，配套 AWS Serverless 后端仓库 [`memora-server`](https://github.com/TimeEternal/memora-server)。
+拾忆（Memora）是一款支持 **HarmonyOS 7.0+（API 26 / ArkTS）** 与 **Android 8.0+（API 26 / Kotlin + Jetpack Compose + Material 3）** 的个人生活记忆中心与主动召回助手，配套 AWS Serverless 后端仓库 [`memora-server`](https://github.com/TimeEternal/memora-server)。
 
-> **系统要求**：最低兼容 **`HarmonyOS 7.0（API 26 / 26.0.0）`**，不支持 HarmonyOS 5.x / 6.x。
+> **系统要求**：鸿蒙端最低兼容 **`HarmonyOS 7.0（API 26 / 26.0.0）`**；安卓端最低兼容 **`Android 8.0（API 26）`**。
 
 ---
 
@@ -200,13 +201,23 @@ MEMORA_AWS_REGION=<your-region>
 ```
 > 每次执行 `hvigorw` 或在 DevEco Studio 中构建时，`entry/hvigorfile.ts` 会自动读取环境变量或 `.env.local` 生成已忽略的 `entry/src/main/ets/config/LocalEnv.ets`；若未配置则回退至安全占位地址，保证全新克隆可直接编译。
 
-### 2. 编译与真机安装
+### 2. 编译与真机安装（鸿蒙端）
 ```bash
 ohpm install --all
 hvigorw assembleHap --no-daemon
 hdc install -r entry/build/default/outputs/default/entry-default-signed.hap
 hdc shell aa start -a EntryAbility -b com.timeeternal.memora
 ```
+
+### 3. Android 客户端（`android/`）本地构建
+Android 端采用 **Kotlin + Jetpack Compose + Material 3** 与鸿蒙端 1:1 功能对齐：
+- **核心能力**：Warm Alabaster & Obsidian Gallery 设计系统、Route B 原生 `Canvas` 流体粒子光球、抗 OCR 空格/拼音/Frecency 检索引擎、ML Kit 端侧中文 OCR、Android `SpeechRecognizer` 语音识别、EXIF 拍摄时间与 GPS/地标识别、多地图导航拉起（高德/百度/腾讯/系统默认）、系统分享接收（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）、`Android Keystore` AES-256-GCM 加密存储 BYOK 密钥与会话、以及 `memora-server` 云同步。
+```bash
+cd android
+./gradlew testDebugUnitTest assembleRelease --no-daemon
+# 产物：android/app/build/outputs/apk/release/app-release.apk
+```
+> 可在环境变量、`android/local.properties` 或仓库根目录 `.env.local` 中设置 `MEMORA_SERVER_BASE_URL` 与 `MEMORA_AWS_REGION`；未配置时自动以完整的本地离线模式运行。
 
 ---
 

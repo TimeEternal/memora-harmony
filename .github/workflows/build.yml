@@ -1,4 +1,4 @@
-name: Build & Release Memora HarmonyOS
+name: Build & Release Memora (HarmonyOS + Android)
 
 on:
   push:
@@ -23,12 +23,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Validate cliff.toml & JSON5 config files
+      - name: Validate cliff.toml & dual-platform project configs
         run: |
           python3 -c "import tomllib; tomllib.load(open('cliff.toml', 'rb')); print('cliff.toml OK')"
-          python3 -c "import pathlib; assert pathlib.Path('build-profile.json5').exists(); assert pathlib.Path('AppScope/app.json5').exists(); print('OHOS config files present')"
+          python3 -c "import pathlib; assert pathlib.Path('build-profile.json5').exists(); assert pathlib.Path('AppScope/app.json5').exists(); assert pathlib.Path('android/app/build.gradle.kts').exists(); print('Dual-platform config files present')"
 
   build-ohos:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -36,10 +36,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Java 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -108,24 +108,74 @@ jobs:
           ls -lh dist/
 
       - name: Upload HarmonyOS Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Memora-HarmonyOS
           path: dist/Memora-harmonyos-*.zip
           if-no-files-found: error
 
+  build-android:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-cleanup: on-success
+
+      - name: Decode Android Keystore (optional)
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/memora-release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/memora-release.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run unit tests & build Android Release APK
+        working-directory: android
+        env:
+          MEMORA_SERVER_BASE_URL: ${{ secrets.MEMORA_SERVER_BASE_URL }}
+          MEMORA_AWS_REGION: ${{ secrets.MEMORA_AWS_REGION }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon
+          mkdir -p ../dist
+          cp app/build/outputs/apk/release/app-release.apk ../dist/Memora-android-release.apk
+          ls -lh ../dist/
+
+      - name: Upload Android Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Memora-Android
+          path: dist/Memora-android-release.apk
+          if-no-files-found: error
+
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: [build-ohos]
+    needs: [build-ohos, build-android]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository (full history for git-cliff)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -155,10 +205,10 @@ jobs:
       - name: Assemble Release Notes
         run: |
           {
-            echo "由 GitHub Actions 自动构建的 **拾忆 Memora 原生鸿蒙（HarmonyOS NEXT）** 安装包："
+            echo "由 GitHub Actions 自动构建的 **拾忆 Memora（HarmonyOS 7 + Android）** 双端安装包："
             echo ""
-            echo "- **正式签名包**：解压 \`Memora-harmonyos-release.zip\`，内含已签名的 \`.app\`（上传华为 AGC 邀请测试/发布）与 \`.hap\`"
-            echo "- **未签名构建包（未配置签名 Secret 时）**：\`Memora-harmonyos-unsigned.zip\`，供 DevEco Studio 本地签名调试"
+            echo "- **Android（8.0+ / API 26+）**：直接安装 \`Memora-android-release.apk\`"
+            echo "- **鸿蒙（HarmonyOS 7.0+ / API 26+）**：解压 \`Memora-harmonyos-release.zip\`（内含已签名 \`.app\` / \`.hap\`）或 \`Memora-harmonyos-unsigned.zip\`（未配置签名 Secret 时供本地签名调试）"
             echo ""
             echo "---"
             echo ""
@@ -182,7 +232,7 @@ jobs:
             ASSETS=$(gh release view latest --repo "${{ github.repository }}" --json assets -q '.assets[].name')
             for asset in $ASSETS; do
               case "$asset" in
-                Memora-harmonyos-release.zip|Memora-harmonyos-unsigned.zip)
+                Memora-harmonyos-release.zip|Memora-harmonyos-unsigned.zip|Memora-android-release.apk)
                   ;;
                 *)
                   echo "Deleting stale asset: $asset"
@@ -194,10 +244,10 @@ jobs:
 
       - name: Update Rolling "latest" Release (on main push / manual run)
         if: "!startsWith(github.ref, 'refs/tags/v')"
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: latest
-          name: Latest Build (Memora HarmonyOS)
+          name: Latest Build (Memora HarmonyOS + Android)
           body_path: release-notes.md
           files: release-assets/*
           overwrite_files: true
@@ -205,7 +255,7 @@ jobs:
 
       - name: Publish Versioned GitHub Release (on v* tag)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           body_path: release-notes.md
           files: release-assets/*
