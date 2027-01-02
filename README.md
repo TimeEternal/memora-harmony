@@ -92,20 +92,22 @@
 
 ### 第一步：下载与安装
 
-- **方式 A（直接安装 Release 包）**：前往本仓库 **[Releases](https://github.com/TimeEternal/memora-harmony/releases)** 下载最新安装包（`Memora-harmonyos-release.zip`），解压后通过 `hdc install -r Memora-harmonyos-release.hap` 安装到 **HarmonyOS 7.0+（API 26）** 设备（或上传 `.app` 至华为 AGC 邀请测试）。
-- **方式 B（自行编译，连接自己的后端）**：参见下方「本地开发与构建」章节（需 **DevEco Studio SDK 26.0.1+**），配置 `.env.local` 后用 DevEco Studio 或 `hvigorw` 编译安装。
+- **方式 A（直接安装 Release 包）**：前往本仓库 **[Releases](https://github.com/TimeEternal/memora-harmony/releases)** 下载最新双端安装包：
+  - **HarmonyOS 7.0+（API 26）**：下载 `Memora-harmonyos-release.zip`，解压后通过 `hdc install -r Memora-harmonyos-release.hap` 安装（或上传 `.app` 至华为 AGC 邀请测试）；
+  - **Android 8.0+（API 26）**：直接下载并安装 `Memora-android-release.apk`。
+- **方式 B（自行编译，连接自己的后端）**：参见下方「本地开发与构建」章节，配置 `.env.local` 后分别通过 DevEco Studio / `hvigorw`（鸿蒙端）或 Gradle（安卓端）编译安装。
 
 ### 第二步：配置 AI 模型（3 种模式任选）
 
 拾忆支持 **端侧离线 + 自带 API Key（BYOK）+ 免费多模态容灾** 三种工作模式：
 
 1. **模式 A · 开箱即用（零配置）**：
-   - 默认内置鸿蒙 `Core Vision Kit` 端侧离线 OCR；
+   - 默认内置端侧离线中文 OCR（鸿蒙 `Core Vision Kit` / 安卓 Google `ML Kit`）；
    - 若连接到你部署的 [`memora-server`](https://github.com/TimeEternal/memora-server)，无需额外配置即可使用后端的免费多模态容灾链路。
 2. **模式 B · 自带大模型 API Key（BYOK，推荐长期主力）**：
    - 打开 App，点击底部导航 **「空间」→「自带模型 BYOK」**；
    - 填写 **API Base URL**、**模型名称** 和 **API Key**，点击保存；
-   - 密钥会加密存入鸿蒙 **`AssetStoreKit` 硬件级安全存储**，请求由手机端侧**直连你填写的模型服务商**（仅允许 HTTPS），不经拾忆服务器中转。
+   - 密钥会加密存入硬件级安全存储（鸿蒙 **`AssetStoreKit`** / 安卓 **`Android Keystore` AES-256-GCM**），请求由手机端侧**直连你填写的模型服务商**（仅允许 HTTPS，且拦截器严格隔离拾忆会话凭证），不经拾忆服务器中转。
 
    **常用免费 / 高性价比多模态（支持看图）配置参考：**
 
@@ -148,38 +150,72 @@
 
 ## 核心特性一览
 
-- **四域清晰信息架构**：「此刻」主动雷达 · 「拾忆」瀑布流与问搜 · 「共享」协作动态流 · 「空间」专辑与安全中心。
-- **帧同步跟手页签 & 线性马达反馈**：原生 `Tabs` + `onGestureSwipe` + `onAnimationStart` 弹性滑块与 GPU `.scale()` / `.opacity()` 1:1 跟手同步，搭配 `@kit.SensorServiceKit` 分层微震动。
-- **多信号融合意图引擎**：画面像素（多模态 VL）+ EXIF 景点地标 + EXIF 拍摄时间 + 端侧 OCR + 语音口述联合理解动机。
-- **零明文密钥工程规范**：服务端地址、区域、签名证书与 API Key 均不入库，全部通过构建期环境变量 / GitHub Secrets 注入。
+- **四域清晰信息架构**：「此刻」主动雷达 · 「拾忆」双列瀑布流与问搜 · 「共享」协作动态流 · 「空间」专辑与安全中心（详见设计规范 [`docs/DESIGN.md`](./docs/DESIGN.md)）。
+- **红绿色弱友好的双通道无障碍设计（Deuteranopia-Safe）**：绝不单靠红/绿颜色表达状态——`此刻` 顶栏采用高对比等宽数字待办角标替代纯色小红点，空间归属配对 `🔒`（仅存本机）/ `◎`（共享）/ `•`（个人）三态前缀，卡片与雷达胶囊配对 `⏰` / `⚡` / `📍` 语义图标，召回候选配对 `⏰` / `🅿` / `🔑` / `拼` / `✦` / `◈` 来源徽标。
+- **帧同步跟手页签、高性能呈现层与列表虚拟化**：统一 `CardHeroModel`（`Photo` vs `TextHero`）与 256 项有界缓存的预格式化 `MemoryCardPresentation`（Compose `@Immutable` + `remember(card)` 记忆化、ArkTS 单次解析 `@Builder` 传递 + MRU 快路径），结合 `LazyColumn` / 双列瀑布流虚拟化与分层微震动反馈实现 60/120fps 流畅交互。
+- **多信号融合意图引擎与可插拔主动召回**：画面像素（多模态 VL）+ EXIF 景点地标 + EXIF 拍摄时间 + 端侧 OCR + 语音口述联合理解动机；端侧 `MemoryRecallEngine` 支持 `RecallIntentStrategy` 策略扩展与按 `syncVersion` 记忆化的 `MemorySearchIndex` 预折叠索引。
+- **单飞合并网络层与零明文密钥规范**：可组合 `HttpRequestInterceptor` 请求管线、池化超时客户端与抗协程取消死锁的 `BoundedSingleFlightCache`（支持 ~110m GPS 网格推荐缓存、S3 预签名上传槽位复用及 `signOutLocal` 同步清缓存）；所有服务端地址、签名证书与 API Key 均不入库。
 
 ---
 
-## 代码架构（MVVM + 单一职责组件）
+## 代码架构（双端 1:1 模块映射）
 
 ```text
-entry/src/main/ets/
-├── config/
-│   ├── AppConfig.ets            # 运行时配置入口（读取构建期生成的 LocalEnv.ets）
-│   └── LocalEnv.example.ets     # 环境变量示例（真实 LocalEnv.ets 已加入 .gitignore）
-├── pages/
-│   ├── Index.ets                # 根页面协调器（Tabs / 预计算状态切片 / 全局光球 / 独立 Modal 锚点）
-│   └── MemoryDetailPage.ets     # 记忆详情页（统一底部动作栏 / 多地图导航 / 相关记忆召回）
-├── components/
-│   ├── FluidPlasmaOrb.ets       # 原生 Canvas 流体粒子光球（多层花瓣 + 轨道微粒）
-│   ├── VoiceOrbOverlay.ets      # 浅色毛玻璃高对比语音浮层与一键兜底提示条
-│   ├── CaptureSheetView.ets     # 自适应高度多模态捕获面板（骨架屏 / 开关 / 内嵌光球）
-│   ├── NowRadarView.ets         # 「此刻」主动情境雷达
-│   ├── SharedStreamView.ets     # 「共享」协作圈子动态流
-│   ├── SpacesHubView.ets        # 「空间」专辑与账号安全中心（IBestCellGroup）
-│   ├── MemoryCardView.ets       # 画廊风瀑布流记忆卡片
-│   └── MemoraModals.ets         # 召回排序 / 创建加入空间 / 账号登录 / BYOK 配置弹窗
-└── services/
-    ├── ai/ByokAiService.ets     # 端侧 BYOK 直连 & 后端多模态/语义路由接口
-    ├── auth/AuthService.ets     # 华为 Account Kit & 验证码登录会话管理
-    ├── harmony/                 # TextSearchToolkit / MemoryRecallEngine / ContextEngineService / NativeKitsService / HapticFeedback
-    ├── security/                # SecureVaultService (AssetStoreKit)
-    └── storage/                 # LocalMemoryRepository & SyncService
+memora-harmony/
+├── docs/
+│   └── DESIGN.md                        # UI/UX 无障碍视觉、呈现层与召回/同步架构设计规范
+├── entry/src/main/ets/                  # HarmonyOS 7.0+ (API 26 / ArkTS) 客户端
+│   ├── config/
+│   │   ├── AppConfig.ets                # 运行时配置入口（读取构建期生成的 LocalEnv.ets）
+│   │   └── LocalEnv.example.ets         # 环境变量模板（真实 LocalEnv.ets 已加入 .gitignore）
+│   ├── model/MemoraModels.ets           # 领域模型与常量定义（MemoryCard / SpaceItem / LocationContext）
+│   ├── theme/MemoraTheme.ets            # Warm Alabaster & Obsidian Gallery 设计 Token
+│   ├── utils/
+│   │   ├── MemoryFormatters.ets         # 预格式化 MemoryCardPresentation（256 LRU + MRU 快路径）
+│   │   └── AppLogger.ets                # 分级脱敏日志工具
+│   ├── pages/
+│   │   ├── Index.ets                    # 根页面协调器（Tabs / 预计算切片 / 全局光球 / 弹窗锚点）
+│   │   └── MemoryDetailPage.ets         # 记忆详情页（OCR 高亮核对 / 多地图导航 / 关联记忆召回）
+│   ├── components/
+│   │   ├── FluidPlasmaOrb.ets           # 原生 Canvas 流体粒子光球（多层花瓣 + 轨道微粒）
+│   │   ├── VoiceOrbOverlay.ets          # 毛玻璃高对比语音浮层与 OrbSwitchBanner 一键纠偏条
+│   │   ├── SiriVoiceWaveIndicator.ets   # 实时语音声波律动指示器
+│   │   ├── CaptureSheetView.ets         # 多模态捕获面板（EXIF 地标 / 隐私拦截 / 语音补述）
+│   │   ├── NowRadarView.ets             # 「此刻」主动情境雷达（⏰/⚡/📍 双通道行动行）
+│   │   ├── SharedStreamView.ets         # 「共享」协作圈子动态流
+│   │   ├── SpacesHubView.ets            # 「空间」专辑与账号安全中心（IBestCellGroup）
+│   │   ├── MemoryCardView.ets           # 双列瀑布流卡片（单次解析 @Builder 渲染管线）
+│   │   ├── MemoryPhotoImage.ets         # 沙箱/远端/内置样例图片统一加载组件
+│   │   └── MemoraModals.ets             # 召回排序（RankedRecallModal）/ 空间 / 登录 / BYOK 弹窗
+│   └── services/
+│       ├── ai/ByokAiService.ets         # 端侧 BYOK 直连、敏感内容检测与后端多模态路由
+│       ├── auth/AuthService.ets         # 华为 Account Kit / 验证码会话与拦截器注册、登出清缓存
+│       ├── network/HttpClient.ets       # MemoraEndpoints / ApiTimeoutProfile / 拦截器 / BoundedSingleFlightCache
+│       ├── harmony/                     # TextSearchToolkit / MemoryRecallEngine / ContextEngineService /
+│       │                                # TemporalResolver / GeoNavigationHelper / NativeKitsService / HapticFeedback
+│       ├── security/SecureVaultService.ets # AssetStoreKit 硬件级安全存储封装
+│       └── storage/                     # LocalMemoryRepository & SyncService（单飞缓存 + S3 预签名同步）
+└── android/app/src/                     # Android 8.0+ (API 26 / Kotlin + Jetpack Compose + Material 3) 客户端
+    ├── main/java/com/timeeternal/memora/
+    │   ├── MainActivity.kt              # 应用入口与系统分享 Intent（ACTION_SEND / SEND_MULTIPLE）分发
+    │   ├── config/AppConfig.kt          # BuildConfig 注入的服务端地址与区域配置
+    │   ├── model/MemoraModels.kt        # @Immutable & @Serializable 领域模型与常量对象
+    │   ├── theme/MemoraTheme.kt         # MemoraThemeTokens、等宽数字 tabularStyle 与 parseHexColor 缓存
+    │   ├── utils/MemoryFormatters.kt    # 密封 CardHeroModel（Photo / TextHero）与 MemoryCardPresentation
+    │   ├── ui/screens/                  # HomeScreen.kt & MemoryDetailScreen.kt
+    │   ├── ui/components/               # MemoryCardView / NowRadarView (LazyColumn) / SharedStreamView (LazyColumn) /
+    │   │                                # CaptureSheetView / FluidPlasmaOrb / VoiceOrbOverlay / SpacesHubView / MemoraModals 等
+    │   └── services/
+    │       ├── ai/ByokAiService.kt      # BYOK 直连与多模态增强服务
+    │       ├── auth/AuthService.kt      # 短信验证码登录、服务端拦截器与 signOutLocal 同步缓存失效
+    │       ├── engine/                  # MemoryRecallEngine (MemorySearchIndex + RecallIntentStrategy) /
+    │       │                            # TextSearchToolkit / ContextEngineService / TemporalResolver
+    │       ├── network/HttpClient.kt    # 池化 OkHttpClient、HttpRequestInterceptor 与抗取消 BoundedSingleFlightCache
+    │       ├── platform/                # NativeKitsService (ML Kit OCR / SpeechRecognizer / EXIF) & GeoNavigationHelper
+    │       ├── security/SecureVaultService.kt # Android Keystore AES-256-GCM 加密存储
+    │       └── storage/                 # LocalMemoryRepository.kt & SyncService.kt（强类型 DTO 包络 + 单飞缓存）
+    └── test/java/com/timeeternal/memora/
+        └── MemoraCoreTest.kt            # 15 项 JUnit 核心引擎、网络缓存与呈现层单元测试
 ```
 
 ---
@@ -209,48 +245,53 @@ hdc install -r entry/build/default/outputs/default/entry-default-signed.hap
 hdc shell aa start -a EntryAbility -b com.timeeternal.memora
 ```
 
-### 3. Android 客户端（`android/`）本地构建
+### 3. Android 客户端（`android/`）本地验证与构建
 Android 端采用 **Kotlin + Jetpack Compose + Material 3** 与鸿蒙端 1:1 功能对齐：
-- **核心能力**：Warm Alabaster & Obsidian Gallery 设计系统、Route B 原生 `Canvas` 流体粒子光球、抗 OCR 空格/拼音/Frecency 检索引擎、ML Kit 端侧中文 OCR、Android `SpeechRecognizer` 语音识别、EXIF 拍摄时间与 GPS/地标识别、多地图导航拉起（高德/百度/腾讯/系统默认）、系统分享接收（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）、`Android Keystore` AES-256-GCM 加密存储 BYOK 密钥与会话、以及 `memora-server` 云同步。
+- **核心能力**：Warm Alabaster & Obsidian Gallery 双通道无障碍设计系统、原生 `Canvas` 流体粒子光球、预折叠 `MemorySearchIndex` + 可插拔 `RecallIntentStrategy` 混合检索引擎、ML Kit 端侧中文 OCR、Android `SpeechRecognizer` 语音识别、EXIF 拍摄时间与 GPS/地标识别、多地图导航拉起（高德/百度/腾讯/系统默认）、系统分享接收（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）、`Android Keystore` AES-256-GCM 加密存储 BYOK 密钥与会话，以及基于 `BoundedSingleFlightCache` 的 `memora-server` 云同步。
 ```bash
 cd android
+# 运行全部 15 项 JUnit 单元测试（MemoraCoreTest）并校验 Release Kotlin 编译
+./gradlew testDebugUnitTest compileReleaseKotlin --no-daemon
+
+# 打包 Release APK（产物：android/app/build/outputs/apk/release/app-release.apk）
 ./gradlew testDebugUnitTest assembleRelease --no-daemon
-# 产物：android/app/build/outputs/apk/release/app-release.apk
 ```
-> 可在环境变量、`android/local.properties` 或仓库根目录 `.env.local` 中设置 `MEMORA_SERVER_BASE_URL` 与 `MEMORA_AWS_REGION`；未配置时自动以完整的本地离线模式运行。
+> Windows PowerShell 下可将 `./gradlew` 替换为 `.\gradlew.bat`。可在环境变量、`android/local.properties` 或仓库根目录 `.env.local` 中设置 `MEMORA_SERVER_BASE_URL` 与 `MEMORA_AWS_REGION`；未配置时自动以完整的本地离线模式运行。
 
 ---
 
 ## CI/CD 与 GitHub Secrets 配置
 
-仓库已接入 **GitHub Actions + git-cliff**（见 [`.github/workflows/build.yml`](.github/workflows/build.yml)）：
-- 推送 `main` 分支：自动注入 Secrets、编译鸿蒙安装包并更新滚动 `latest` Release；
-- 推送 `v*` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`）：自动生成 `git-cliff` 分类更新日志并发布正式 Release。
+仓库已接入 **GitHub Actions + git-cliff**（见 [`.github/workflows/build.yml`](./.github/workflows/build.yml)）：
+- 推送 `v*` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`）或手动触发 `workflow_dispatch`：自动注入 Secrets、执行 Android JUnit 单元测试并并行编译 **HarmonyOS + Android** 双端 Release 安装包，使用 `git-cliff` 生成更新日志发布正式或滚动 `latest` Release；
+- 推送或 PR 至 `main` 分支：自动校验 `cliff.toml` 与双端工程配置完整性。
 
-Fork 本仓库后，在 **Settings → Secrets and variables → Actions** 中配置以下 Secrets：
+Fork 本仓库后，可在 **Settings → Secrets and variables → Actions** 中按需配置以下 Secrets：
 
 | Secret 名称 | 必填 | 说明 |
 | :--- | :---: | :--- |
-| `MEMORA_SERVER_BASE_URL` | 推荐 | 后端 API 网关地址（构建时注入 `LocalEnv.ets`，不写入日志与源码） |
+| `MEMORA_SERVER_BASE_URL` | 推荐 | 后端 API 网关地址（构建时注入 `LocalEnv.ets` 与 Android `BuildConfig`，不写入日志与源码） |
 | `MEMORA_AWS_REGION` | 推荐 | 后端部署的 AWS Region（如 `us-east-1`） |
 | `OHOS_SIGNING_BUNDLE_B64` | 推荐 | Base64 编码的鸿蒙签名包（含 `.p12`/`.cer`/`.p7b`/`sign-config.json5`），配置后自动产出已签名的 `.app` 与 `.hap` |
+| `ANDROID_KEYSTORE_B64` | 可选 | Base64 编码的 Android Release 签名库（`.jks`），配合 `ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 产出正式签名 APK |
 
 ---
 
 ## 本地检索引擎增强
 
-客户端召回引擎（`TextSearchToolkit.ets` / `MemoryRecallEngine.ets` / `LocalMemoryRepository.ets`）支持：
+双端客户端召回引擎（`TextSearchToolkit` / `MemoryRecallEngine` / `LocalMemoryRepository`）支持：
 
-- **抗 OCR 空格折叠与高亮定位**：检索与高亮共用同一套汉字去空格规范化规则，详情页命中 OCR 原文时自动展开核对并高亮匹配片段；
-- **行内与自然语言筛选**：支持 `券:西湖`、`in:周末聚餐`、`7d 烤肉`、`上个月`、`archived:`、`private:` 等筛选表达与条件冲突检测；
-- **拼音全拼 / 首字母 / 前缀匹配**：单手输入 `xihu`、`shaok`、`qjm` 即可快速命中标题、地点或备注，并支持常用多音字；
-- **Frecency 排序与双阶段稳定归并**：按访问频次与时间衰减在同相关度层级内提权；语音召回先出本地词法结果，云端语义命中仅稳定追加不打乱已有顺序；
+- **按版本记忆化的抗 OCR 空格预折叠索引（`MemorySearchIndex`）**：按 `(memoryId, syncVersion)` 缓存最多 512 项预折叠检索文档 `CompiledMemoryDoc`（卡片删除时同步 `evict`），检索与高亮共用同一套汉字去空格规范化规则，详情页命中 OCR 原文时自动展开核对并高亮匹配片段；
+- **可插拔领域召回策略（`RecallIntentStrategy`）与无障碍匹配徽标**：内置 `DeadlineRecallStrategy`（`⏰ 期限提醒`）、`ParkingRecallStrategy`（`🅿 停车定位`）与 `CodeVoucherRecallStrategy`（`🔑 凭证取件`，自动排除停车位卡片干扰并采用防毫秒级 `syncVersion` 溢出的双键比较器），支持 `registerStrategy` 动态扩展；
+- **行内与自然语言筛选**：支持 `券:西湖`、`in:周末聚餐`、`7d 烤肉`、`上个月`、`archived:`、`private:` 等筛选表达与条件冲突检测（`✦ 筛选命中`）；
+- **拼音全拼 / 首字母 / 前缀匹配**：单手输入 `xihu`、`shaok`、`qjm` 即可快速命中标题、地点或备注，并支持常用多音字（`拼 拼音首字母`）；
+- **Frecency 排序与双阶段稳定归并**：按访问频次与时间衰减在同相关度层级内提权；语音召回先出本地词法结果，云端语义命中通过 `mergeRecallCandidates` 稳定追加（`◈ <来源> · 补充`）而不打乱已有顺序；
 - **异步管线状态与防复活保护**：本地维护位掩码管线状态（OCR / AI 增强 / 定位 / 同步）、失败退避与版本/墓碑校验，绝不覆盖用户修改或复活已删记录。
 
 ---
 
 ## 设计致谢
 
-本仓库保持 **MIT License** 开源，所有检索与业务逻辑代码均为 100% 独立编写的 ArkTS 实现。
-- UI 组件库与动效：接入 [`@ibestservices/ibest-ui`](https://github.com/ibestservices/ibest-ui)（`2.2.8`，MIT，用于提醒日期选择器、骨架屏、操作菜单、确认弹窗、开关、分组列表与空状态），流体粒子光球采用原生 ArkUI `Canvas` 自绘（`FluidPlasmaOrb.ets`）。
+本仓库保持 **MIT License** 开源，所有检索、网络缓存与业务逻辑代码均为 100% 独立编写的 ArkTS（HarmonyOS）与 Kotlin/Jetpack Compose（Android）双端实现。
+- UI 组件库与动效：鸿蒙端接入 [`@ibestservices/ibest-ui`](https://github.com/ibestservices/ibest-ui)（`2.2.8`，MIT，用于提醒日期选择器、骨架屏、操作菜单、确认弹窗、开关、分组列表与空状态），安卓端基于 Jetpack Compose + Material 3 构建，流体粒子光球均采用双端原生 `Canvas` 自绘（`FluidPlasmaOrb.ets` / `FluidPlasmaOrb.kt`）。
 - 架构设计灵感：「抗 OCR 空格文本折叠与偏移映射、行内筛选语法、拼音分层召回、Frecency 排序、双阶段稳定归并及位掩码异步管线」参考了 [Ciao1019/kestray](https://github.com/Ciao1019/kestray)，特此致谢。
