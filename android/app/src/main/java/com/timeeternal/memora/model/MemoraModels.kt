@@ -1,5 +1,6 @@
 package com.timeeternal.memora.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 object MemoryCategoryConst {
@@ -31,17 +32,45 @@ object CardVisualKindConst {
     const val PRIVATE_ID = "private_id"
 }
 
+object MemoryPrivacyConst {
+    const val CLOUD = "cloud"
+    const val LOCAL_ONLY = "local_only"
+}
+
+object MemoryLifecycleConst {
+    const val ACTIVE = "active"
+    const val ARCHIVED = "archived"
+    const val TEMP = "temp"
+    const val DELETED = "deleted"
+}
+
+object SpaceTypeConst {
+    const val PERSONAL = "personal"
+    const val SHARED = "shared"
+}
+
+object FeedFilterConst {
+    const val ALL = "all"
+    const val NEARBY = "nearby"
+    const val BOOKING = "booking"
+    const val DINING = "dining"
+    const val PICKUP = "pickup"
+    const val PRIVATE = "private"
+}
+
+@Immutable
 @Serializable
 data class SpaceItem(
     val spaceId: String = "",
     val ownerId: String = "me",
     val name: String = "",
-    val spaceType: String = "personal",
+    val spaceType: String = SpaceTypeConst.PERSONAL,
     val memberCount: Int = 1,
     val inviteCode: String? = null,
     val syncVersion: Long = 1L
 )
 
+@Immutable
 @Serializable
 data class LocationContext(
     val locationName: String = "",
@@ -58,6 +87,7 @@ data class LocationContext(
     val distanceMeters: Int? = null
 )
 
+@Immutable
 @Serializable
 data class ExtractedFields(
     val title: String? = null,
@@ -79,6 +109,7 @@ data class ExtractedFields(
     val modelSource: String? = null
 )
 
+@Immutable
 @Serializable
 data class MemoryCard(
     val memoryId: String,
@@ -88,8 +119,8 @@ data class MemoryCard(
     val threadId: String? = null,
     val threadCount: Int = 1,
     val previousNoticeSummary: String? = null,
-    val privacy: String = "cloud",
-    val lifecycle: String = "active",
+    val privacy: String = MemoryPrivacyConst.CLOUD,
+    val lifecycle: String = MemoryLifecycleConst.ACTIVE,
     val category: String = MemoryCategoryConst.OTHER,
     val visualKind: String = CardVisualKindConst.VOUCHER,
     val heroHeight: Int = 138,
@@ -123,6 +154,7 @@ data class MemoryCard(
     val updatedAtLabel: String = "刚刚"
 )
 
+@Immutable
 @Serializable
 data class MemoryLink(
     val linkId: String = "",
@@ -134,6 +166,7 @@ data class MemoryLink(
     val confirmed: Boolean = true
 )
 
+@Immutable
 @Serializable
 data class ContextRecommendation(
     val id: String,
@@ -145,6 +178,7 @@ data class ContextRecommendation(
     val matchedCount: Int = 1
 )
 
+@Immutable
 @Serializable
 data class ByokConfig(
     val baseUrl: String = "https://api-inference.modelscope.cn/v1",
@@ -153,12 +187,14 @@ data class ByokConfig(
     val wifiOnly: Boolean = false
 )
 
+@Immutable
 @Serializable
 data class MemoryUsageStat(
     val opens: Int = 0,
     val lastUsedMs: Long = 0L
 )
 
+@Immutable
 @Serializable
 data class MemoryPipelineState(
     val todoMask: Int = 0,
@@ -167,6 +203,7 @@ data class MemoryPipelineState(
     val baseVersion: Long = 0L
 )
 
+@Immutable
 @Serializable
 data class PersistedStoreData(
     val schemaVersion: Int = 1,

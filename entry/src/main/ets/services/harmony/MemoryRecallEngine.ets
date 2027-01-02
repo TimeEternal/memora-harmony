@@ -1,10 +1,19 @@
-import { MemoryCard } from '../../model/MemoraModels';
+import { MemoryCard, MemoryLifecycleConst } from '../../model/MemoraModels';
 import {
   ExcerptResult,
   ParsedSearchQuery,
   PinyinMatchResult,
   TextSearchToolkit,
 } from './TextSearchToolkit';
+
+export type RecallMatchKind =
+  | 'filter'
+  | 'deadline'
+  | 'parking'
+  | 'code_voucher'
+  | 'lexical'
+  | 'pinyin'
+  | 'semantic';
 
 export interface ScoredRecallCandidate {
   card: MemoryCard;
@@ -13,6 +22,8 @@ export interface ScoredRecallCandidate {
   matchSource: string;
   matchedExcerpt: string;
   isSemantic?: boolean;
+  matchKind?: RecallMatchKind;
+  accessibleMatchLabel?: string;
 }
 
 export interface SmartSearchAnswer {
@@ -24,6 +35,105 @@ export interface SmartSearchAnswer {
   activeFilters: string[];
 }
 
+export interface CompiledMemoryDoc {
+  memoryId: string;
+  syncVersion: number;
+  titleNoteRaw: string;
+  locationRaw: string;
+  tagsRaw: string;
+  ocrRaw: string;
+  combinedSearchRaw: string;
+  spaceNameFold: string;
+  titleNoteFold: string;
+  locationFold: string;
+  tagsFold: string;
+  ocrFold: string;
+  combinedSearchFold: string;
+}
+
+const MAX_INDEX_ENTRIES: number = 512;
+
+/**
+ * Bounded LRU pre-folded search document index keyed by (memoryId, syncVersion).
+ * Eliminates 5x per-card CJK/Unicode folding & string concatenation per search keystroke.
+ */
+export class MemorySearchIndex {
+  private static docCache: Map<string, CompiledMemoryDoc> = new Map<string, CompiledMemoryDoc>();
+
+  static compile(card: MemoryCard): CompiledMemoryDoc {
+    const cached: CompiledMemoryDoc | undefined = MemorySearchIndex.docCache.get(card.memoryId);
+    if (cached !== undefined && cached.syncVersion === card.syncVersion) {
+      MemorySearchIndex.docCache.delete(card.memoryId);
+      MemorySearchIndex.docCache.set(card.memoryId, cached);
+      return cached;
+    }
+
+    const titleNoteRaw: string = `${card.title} ${card.userNote}`.trim();
+    const locationRaw: string =
+      `${card.location?.locationName ?? ''} ${card.location?.businessDistrict ?? ''} ${card.location?.fullAddress ?? ''} ${card.spaceName}`.trim();
+    const tagsRaw: string = [
+      card.aiFields?.implicitTags ? card.aiFields.implicitTags.join(' ') : '',
+      card.aiFields?.amountPaid ?? '',
+      card.aiFields?.pickupOrVoucherCode ?? '',
+      card.aiFields?.phoneNumber ?? '',
+      card.capturedTimeLabel ?? '',
+    ].join(' ').trim();
+    const ocrRaw: string = card.ocrText;
+    const combinedSearchRaw: string = `${titleNoteRaw} ${ocrRaw} ${locationRaw} ${tagsRaw}`.trim();
+
+    const spaceNameFold: string = TextSearchToolkit.foldTextWithOffsets(card.spaceName).folded;
+    const titleNoteFold: string = TextSearchToolkit.foldTextWithOffsets(titleNoteRaw).folded;
+    const locationFold: string = TextSearchToolkit.foldTextWithOffsets(locationRaw).folded;
+    const tagsFold: string = TextSearchToolkit.foldTextWithOffsets(tagsRaw).folded;
+    const ocrFold: string = TextSearchToolkit.foldTextWithOffsets(ocrRaw).folded;
+    const combinedSearchFold: string = `${titleNoteFold} ${ocrFold} ${locationFold} ${tagsFold}`.trim();
+
+    const compiled: CompiledMemoryDoc = {
+      memoryId: card.memoryId,
+      syncVersion: card.syncVersion,
+      titleNoteRaw,
+      locationRaw,
+      tagsRaw,
+      ocrRaw,
+      combinedSearchRaw,
+      spaceNameFold,
+      titleNoteFold,
+      locationFold,
+      tagsFold,
+      ocrFold,
+      combinedSearchFold,
+    };
+
+    if (MemorySearchIndex.docCache.size >= MAX_INDEX_ENTRIES) {
+      const oldestKey: string | undefined = MemorySearchIndex.docCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        MemorySearchIndex.docCache.delete(oldestKey);
+      }
+    }
+    MemorySearchIndex.docCache.set(card.memoryId, compiled);
+    return compiled;
+  }
+
+  static evict(memoryId: string): void {
+    MemorySearchIndex.docCache.delete(memoryId);
+  }
+
+  static clear(): void {
+    MemorySearchIndex.docCache.clear();
+  }
+}
+
+export interface RecallIntentStrategy {
+  readonly id: string;
+  matches(foldedQuery: string): boolean;
+  evaluate(
+    pool: MemoryCard[],
+    effectiveQuery: string,
+    foldedQuery: string,
+    activeFilters: string[]
+  ): SmartSearchAnswer | null;
+}
+
 interface ScoredCard {
   card: MemoryCard;
   score: number;
@@ -32,6 +142,7 @@ interface ScoredCard {
   frecency: number;
   matchSource: string;
   matchedExcerpt: string;
+  matchKind: RecallMatchKind;
 }
 
 const EXPLICIT_SAVE_VERBS: string[] = [
@@ -56,11 +167,13 @@ const NEW_FACT_KEYWORDS: string[] = [
   '停在', '很好吃', '太好吃', '明天去', '后天去', '周末去', '周五去', '想去', '想吃',
 ];
 
-const BARE_RECALL_TERMS: string[] = ['取件码', '快递码', '停车位', '车位'];
+const BARE_RECALL_TERMS: string[] = ['取件码', '快递码', '停车位', '车位', '券码'];
 
 const DEADLINE_KEYWORDS: string[] = ['到期', '快过', '截止', '预约', '待办', '提醒', '复查'];
 
 const PARKING_KEYWORDS: string[] = ['车停', '车位', '停车', '找车'];
+
+const CODE_VOUCHER_KEYWORDS: string[] = ['取件码', '快递码', '券码', '核销码'];
 
 const STOP_WORDS: string[] = [
   '朋友', '推荐', '那家', '什么', '叫什么', '有哪些', '多少钱', '多少', '在哪', '哪里',
@@ -82,23 +195,224 @@ const SYNONYM_MAP: Record<string, string[]> = {
 const PICKUP_CODE_REGEX: RegExp = /\b\d{1,3}-\d{1,3}-\d{2,5}\b/;
 const PARKING_SLOT_REGEX: RegExp = /[bf负][1-4层]?\s*[-—·]?\s*[a-z区]?\s*\d{2,4}/i;
 
-/**
- * Natural-language voice intent classifier (SAVE vs ASK) and hybrid recall ranker.
- * Supports OCR-space-tolerant folding, structured inline/NL query filters,
- * clean-room Pinyin matching, archived demotion, Frecency ordering, and
- * two-stage stable merging with cloud semantic candidates.
- */
-export class MemoryRecallEngine {
-  private static containsAny(text: string, keywords: string[]): boolean {
-    for (let i: number = 0; i < keywords.length; i++) {
-      if (text.includes(keywords[i])) {
-        return true;
-      }
+function containsAnyKeyword(text: string, keywords: string[]): boolean {
+  for (let i: number = 0; i < keywords.length; i++) {
+    if (text.includes(keywords[i])) {
+      return true;
     }
-    return false;
+  }
+  return false;
+}
+
+class DeadlineRecallStrategy implements RecallIntentStrategy {
+  readonly id: string = 'deadline';
+
+  matches(foldedQuery: string): boolean {
+    return containsAnyKeyword(foldedQuery, DEADLINE_KEYWORDS);
   }
 
-  private static buildSequentialCandidates(
+  evaluate(
+    pool: MemoryCard[],
+    effectiveQuery: string,
+    _foldedQuery: string,
+    activeFilters: string[]
+  ): SmartSearchAnswer | null {
+    const dueCards: MemoryCard[] = pool.filter(
+      (m: MemoryCard) =>
+        (m.urgencyBadge !== undefined && m.urgencyBadge.length > 0) ||
+        m.category === 'coupon' ||
+        m.category === 'notice' ||
+        m.category === 'medical' ||
+        m.category === 'ticket'
+    );
+    if (dueCards.length === 0) {
+      return null;
+    }
+    const titles: string = dueCards
+      .slice(0, 2)
+      .map((c: MemoryCard) => `《${c.title}》(${c.urgencyBadge ?? '待处理'})`)
+      .join('、');
+    return {
+      headline: `为你找到 ${dueCards.length} 条临近待处理记忆`,
+      detail: `最紧迫的是 ${titles}，建议优先处理。`,
+      matchedCards: dueCards,
+      candidates: MemoryRecallEngine.buildSequentialCandidates(
+        dueCards,
+        12,
+        2,
+        96,
+        9,
+        68,
+        '期限提醒',
+        'deadline',
+        effectiveQuery
+      ),
+      isHighConfidence: dueCards.length === 1,
+      activeFilters,
+    };
+  }
+}
+
+class ParkingRecallStrategy implements RecallIntentStrategy {
+  readonly id: string = 'parking';
+
+  matches(foldedQuery: string): boolean {
+    return containsAnyKeyword(foldedQuery, PARKING_KEYWORDS);
+  }
+
+  evaluate(
+    pool: MemoryCard[],
+    effectiveQuery: string,
+    _foldedQuery: string,
+    activeFilters: string[]
+  ): SmartSearchAnswer | null {
+    const parkCards: MemoryCard[] = pool.filter(
+      (m: MemoryCard) =>
+        m.category === 'parking' || m.title.includes('车位') || m.userNote.includes('停车')
+    );
+    if (parkCards.length === 0) {
+      return null;
+    }
+    const latest: MemoryCard = parkCards[0];
+    return {
+      headline: `最近停车记录：${latest.title}`,
+      detail: latest.location !== undefined
+        ? `位于 ${latest.location.locationName} · ${latest.userNote}`
+        : latest.userNote,
+      matchedCards: parkCards,
+      candidates: MemoryRecallEngine.buildSequentialCandidates(
+        parkCards,
+        15,
+        3,
+        98,
+        10,
+        72,
+        '停车定位',
+        'parking',
+        effectiveQuery
+      ),
+      isHighConfidence: true,
+      activeFilters,
+    };
+  }
+}
+
+class CodeVoucherRecallStrategy implements RecallIntentStrategy {
+  readonly id: string = 'code_voucher';
+
+  matches(foldedQuery: string): boolean {
+    return containsAnyKeyword(foldedQuery, CODE_VOUCHER_KEYWORDS);
+  }
+
+  evaluate(
+    pool: MemoryCard[],
+    effectiveQuery: string,
+    foldedQuery: string,
+    activeFilters: string[]
+  ): SmartSearchAnswer | null {
+    const wantsVoucher: boolean = foldedQuery.includes('券码') || foldedQuery.includes('核销');
+    const codeCards: MemoryCard[] = pool.filter((m: MemoryCard) => {
+      const code: string | undefined = m.aiFields?.pickupOrVoucherCode;
+      const hasCode: boolean = code !== undefined && code.length > 0;
+      if (wantsVoucher) {
+        return m.category === 'coupon' || (hasCode && m.category !== 'pickup');
+      }
+      return m.category === 'pickup' || hasCode;
+    });
+    if (codeCards.length === 0) {
+      return null;
+    }
+    codeCards.sort((a: MemoryCard, b: MemoryCard): number => {
+      const boostA: number = wantsVoucher
+        ? (a.category === 'coupon' ? 1 : 0)
+        : (a.category === 'pickup' ? 1 : 0);
+      const boostB: number = wantsVoucher
+        ? (b.category === 'coupon' ? 1 : 0)
+        : (b.category === 'pickup' ? 1 : 0);
+      if (boostA !== boostB) {
+        return boostB - boostA;
+      }
+      return b.syncVersion - a.syncVersion;
+    });
+    const primary: MemoryCard = codeCards[0];
+    const codeVal: string = primary.aiFields?.pickupOrVoucherCode ?? '';
+    const codeSuffix: string = codeVal.length > 0 ? `：${codeVal}` : '';
+    const placeDetail: string =
+      primary.location !== undefined ? `地点：${primary.location.locationName} · ` : '';
+    return {
+      headline: `凭证号码（${primary.title}）${codeSuffix}`,
+      detail: `${placeDetail}${primary.userNote}`,
+      matchedCards: codeCards,
+      candidates: MemoryRecallEngine.buildSequentialCandidates(
+        codeCards,
+        16,
+        3,
+        98,
+        9,
+        72,
+        '凭证取件',
+        'code_voucher',
+        effectiveQuery
+      ),
+      isHighConfidence: codeCards.length === 1 || primary.category === 'pickup',
+      activeFilters,
+    };
+  }
+}
+
+/**
+ * Natural-language voice intent classifier (SAVE vs ASK) and hybrid recall ranker.
+ * Uses pre-folded MemorySearchIndex and pluggable RecallIntentStrategy registry.
+ */
+export class MemoryRecallEngine {
+  private static customStrategies: RecallIntentStrategy[] = [];
+  private static readonly builtInStrategies: RecallIntentStrategy[] = [
+    new DeadlineRecallStrategy(),
+    new ParkingRecallStrategy(),
+    new CodeVoucherRecallStrategy(),
+  ];
+
+  static registerStrategy(strategy: RecallIntentStrategy): void {
+    const filtered: RecallIntentStrategy[] = MemoryRecallEngine.customStrategies.filter(
+      (s: RecallIntentStrategy) => s.id !== strategy.id
+    );
+    filtered.unshift(strategy);
+    MemoryRecallEngine.customStrategies = filtered;
+  }
+
+  static unregisterStrategy(strategyId: string): void {
+    MemoryRecallEngine.customStrategies = MemoryRecallEngine.customStrategies.filter(
+      (s: RecallIntentStrategy) => s.id !== strategyId
+    );
+  }
+
+  static formatAccessibleMatchLabel(
+    matchSource: string,
+    matchKind?: RecallMatchKind,
+    isSemantic?: boolean
+  ): string {
+    if (isSemantic === true) {
+      return `◈ ${matchSource} · 补充`;
+    }
+    if (matchSource.length === 0) {
+      return '';
+    }
+    if (matchKind === 'deadline') {
+      return `⏰ ${matchSource}`;
+    }
+    if (matchKind === 'parking') {
+      return `🅿 ${matchSource}`;
+    }
+    if (matchKind === 'code_voucher') {
+      return `🔑 ${matchSource}`;
+    }
+    if (matchKind === 'pinyin') {
+      return `拼 ${matchSource}`;
+    }
+    return `✦ ${matchSource}`;
+  }
+
+  static buildSequentialCandidates(
     cards: MemoryCard[],
     baseScore: number,
     scoreStep: number,
@@ -106,9 +420,11 @@ export class MemoryRecallEngine {
     pctStep: number,
     minPct: number,
     matchSource: string,
+    matchKind: RecallMatchKind,
     query: string
   ): ScoredRecallCandidate[] {
     const result: ScoredRecallCandidate[] = [];
+    const label: string = MemoryRecallEngine.formatAccessibleMatchLabel(matchSource, matchKind, false);
     for (let i: number = 0; i < cards.length; i++) {
       const card: MemoryCard = cards[i];
       const previewSource: string = card.userNote.length > 0 ? card.userNote : card.ocrText;
@@ -119,6 +435,8 @@ export class MemoryRecallEngine {
         matchPercent: Math.max(minPct, basePct - i * pctStep),
         matchSource,
         matchedExcerpt: excerptRes.excerpt,
+        matchKind,
+        accessibleMatchLabel: label,
       };
       result.push(item);
     }
@@ -137,10 +455,10 @@ export class MemoryRecallEngine {
 
     for (let i: number = 0; i < allMemories.length; i++) {
       const m: MemoryCard = allMemories[i];
-      if (m.lifecycle === 'deleted') {
+      if (m.lifecycle === MemoryLifecycleConst.DELETED) {
         continue;
       }
-      if (m.lifecycle === 'archived' && !parsed.includeArchived) {
+      if (m.lifecycle === MemoryLifecycleConst.ARCHIVED && !parsed.includeArchived) {
         continue;
       }
       if (parsed.category !== '' && m.category !== parsed.category) {
@@ -150,8 +468,8 @@ export class MemoryRecallEngine {
         continue;
       }
       if (spaceHintFold.length > 0) {
-        const spFold: string = TextSearchToolkit.foldTextWithOffsets(m.spaceName).folded;
-        if (!spFold.includes(spaceHintFold)) {
+        const doc: CompiledMemoryDoc = MemorySearchIndex.compile(m);
+        if (!doc.spaceNameFold.includes(spaceHintFold)) {
           continue;
         }
       }
@@ -163,30 +481,27 @@ export class MemoryRecallEngine {
     return result;
   }
 
-  /**
-   * High-precision classifier distinguishing SAVE ("存记忆") vs ASK ("取/问记忆").
-   */
   static classifyVoiceIntent(sentence: string): 'ask' | 'save' {
     const q: string = sentence.trim().toLowerCase();
     if (q.length === 0) {
       return 'save';
     }
 
-    if (MemoryRecallEngine.containsAny(q, EXPLICIT_SAVE_VERBS)) {
+    if (containsAnyKeyword(q, EXPLICIT_SAVE_VERBS)) {
       return 'save';
     }
-    if (MemoryRecallEngine.containsAny(q, EXPLICIT_ASK_VERBS)) {
+    if (containsAnyKeyword(q, EXPLICIT_ASK_VERBS)) {
       return 'ask';
     }
-    if (MemoryRecallEngine.containsAny(q, EXPLICIT_QUESTIONS)) {
+    if (containsAnyKeyword(q, EXPLICIT_QUESTIONS)) {
       return 'ask';
     }
 
-    const hasPastAnchor: boolean = MemoryRecallEngine.containsAny(q, PAST_ANCHORS);
+    const hasPastAnchor: boolean = containsAnyKeyword(q, PAST_ANCHORS);
     const hasNewFactSignal: boolean =
       PICKUP_CODE_REGEX.test(q) ||
       PARKING_SLOT_REGEX.test(q) ||
-      MemoryRecallEngine.containsAny(q, NEW_FACT_KEYWORDS);
+      containsAnyKeyword(q, NEW_FACT_KEYWORDS);
 
     if (hasPastAnchor && !hasNewFactSignal) {
       return 'ask';
@@ -198,10 +513,6 @@ export class MemoryRecallEngine {
     return 'save';
   }
 
-  /**
-   * Two-stage stable merge: never reorders already displayed lexical candidates;
-   * appends deduplicated semantic candidates afterwards.
-   */
   static mergeRecallCandidates(
     lexical: ScoredRecallCandidate[],
     semantic: ScoredRecallCandidate[],
@@ -229,6 +540,8 @@ export class MemoryRecallEngine {
         matchSource: cand.matchSource,
         matchedExcerpt: cand.matchedExcerpt,
         isSemantic: true,
+        matchKind: 'semantic',
+        accessibleMatchLabel: MemoryRecallEngine.formatAccessibleMatchLabel(cand.matchSource, 'semantic', true),
       };
       merged.push(copy);
       added += 1;
@@ -239,14 +552,6 @@ export class MemoryRecallEngine {
     return merged;
   }
 
-  /**
-   * Natural-language smart recall search across memories with:
-   * - Inline & NL filter parsing (time window, category, space, archive, privacy)
-   * - Conflict detection short-circuit
-   * - OCR-space-tolerant folding + Chinese bigrams + domain synonyms + Pinyin
-   * - Stratified stable ranking (active > archived, title/note > location/tags > OCR > Pinyin,
-   *   then within-tier Frecency tie-break)
-   */
   static smartSearchMemories(
     query: string,
     allMemories: MemoryCard[],
@@ -271,12 +576,12 @@ export class MemoryRecallEngine {
     const effectiveQuery: string = parsed.freeText.trim();
     const qFold: string = TextSearchToolkit.foldTextWithOffsets(effectiveQuery).folded;
 
-    // Filter-only query (e.g. "7d", "券:", "in:周末聚餐")
+    // Filter-only query
     if (qFold.length === 0) {
       const sortedPool: MemoryCard[] = pool.slice();
       sortedPool.sort((a: MemoryCard, b: MemoryCard): number => {
-        const archA: number = a.lifecycle === 'archived' ? 1 : 0;
-        const archB: number = b.lifecycle === 'archived' ? 1 : 0;
+        const archA: number = a.lifecycle === MemoryLifecycleConst.ARCHIVED ? 1 : 0;
+        const archB: number = b.lifecycle === MemoryLifecycleConst.ARCHIVED ? 1 : 0;
         if (archA !== archB) {
           return archA - archB;
         }
@@ -300,6 +605,7 @@ export class MemoryRecallEngine {
           5,
           60,
           '筛选命中',
+          'filter',
           ''
         ),
         isHighConfidence: sortedPool.length === 1,
@@ -307,150 +613,92 @@ export class MemoryRecallEngine {
       };
     }
 
-    // Intent A: Expiring / Deadline / Follow-up questions
-    if (MemoryRecallEngine.containsAny(qFold, DEADLINE_KEYWORDS)) {
-      const dueCards: MemoryCard[] = pool.filter(
-        (m: MemoryCard) =>
-          (m.urgencyBadge !== undefined && m.urgencyBadge.length > 0) ||
-          m.category === 'coupon' ||
-          m.category === 'notice' ||
-          m.category === 'medical' ||
-          m.category === 'ticket'
-      );
-      if (dueCards.length > 0) {
-        const titles: string = dueCards
-          .slice(0, 2)
-          .map((c: MemoryCard) => `《${c.title}》(${c.urgencyBadge ?? '待处理'})`)
-          .join('、');
-        return {
-          headline: `为你找到 ${dueCards.length} 条临近待处理记忆`,
-          detail: `最紧迫的是 ${titles}，建议优先处理。`,
-          matchedCards: dueCards,
-          candidates: MemoryRecallEngine.buildSequentialCandidates(
-            dueCards,
-            12,
-            2,
-            96,
-            9,
-            68,
-            '期限提醒',
-            effectiveQuery
-          ),
-          isHighConfidence: dueCards.length === 1,
-          activeFilters: parsed.activeFilters,
-        };
+    // Dispatch registered custom + built-in recall strategies
+    for (let i: number = 0; i < MemoryRecallEngine.customStrategies.length; i++) {
+      const strategy: RecallIntentStrategy = MemoryRecallEngine.customStrategies[i];
+      if (strategy.matches(qFold)) {
+        const res: SmartSearchAnswer | null = strategy.evaluate(pool, effectiveQuery, qFold, parsed.activeFilters);
+        if (res !== null) {
+          return res;
+        }
+      }
+    }
+    for (let i: number = 0; i < MemoryRecallEngine.builtInStrategies.length; i++) {
+      const strategy: RecallIntentStrategy = MemoryRecallEngine.builtInStrategies[i];
+      if (strategy.matches(qFold)) {
+        const res: SmartSearchAnswer | null = strategy.evaluate(pool, effectiveQuery, qFold, parsed.activeFilters);
+        if (res !== null) {
+          return res;
+        }
       }
     }
 
-    // Intent B: Parking spot recall
-    if (MemoryRecallEngine.containsAny(qFold, PARKING_KEYWORDS)) {
-      const parkCards: MemoryCard[] = pool.filter(
-        (m: MemoryCard) =>
-          m.category === 'parking' || m.title.includes('车位') || m.userNote.includes('停车')
-      );
-      if (parkCards.length > 0) {
-        const latest: MemoryCard = parkCards[0];
-        return {
-          headline: `最近停车记录：${latest.title}`,
-          detail: latest.location !== undefined
-            ? `位于 ${latest.location.locationName} · ${latest.userNote}`
-            : latest.userNote,
-          matchedCards: parkCards,
-          candidates: MemoryRecallEngine.buildSequentialCandidates(
-            parkCards,
-            15,
-            3,
-            98,
-            10,
-            72,
-            '停车定位',
-            effectiveQuery
-          ),
-          isHighConfidence: true,
-          activeFilters: parsed.activeFilters,
-        };
-      }
-    }
-
-    // Intent C: Tiered OCR-space-tolerant folding + bigram + synonym + Pinyin scoring
+    // Fallback: Tiered pre-folded lexical + bigram + synonym + Pinyin scoring
     const finalTerms: string[] = MemoryRecallEngine.expandQueryTerms(qFold);
     const scored: ScoredCard[] = [];
 
     for (let i: number = 0; i < pool.length; i++) {
       const m: MemoryCard = pool[i];
-      const titleNoteRaw: string = `${m.title} ${m.userNote}`.trim();
-      const locationRaw: string = `${m.location?.locationName ?? ''} ${m.location?.businessDistrict ?? ''} ${m.location?.fullAddress ?? ''} ${m.spaceName}`.trim();
-      const tagsRaw: string = [
-        m.aiFields?.implicitTags ? m.aiFields.implicitTags.join(' ') : '',
-        m.aiFields?.amountPaid ?? '',
-        m.aiFields?.pickupOrVoucherCode ?? '',
-        m.aiFields?.phoneNumber ?? '',
-        m.capturedTimeLabel ?? '',
-      ].join(' ').trim();
-      const ocrRaw: string = m.ocrText;
-
-      const titleNoteFold: string = TextSearchToolkit.foldTextWithOffsets(titleNoteRaw).folded;
-      const locationFold: string = TextSearchToolkit.foldTextWithOffsets(locationRaw).folded;
-      const tagsFold: string = TextSearchToolkit.foldTextWithOffsets(tagsRaw).folded;
-      const ocrFold: string = TextSearchToolkit.foldTextWithOffsets(ocrRaw).folded;
+      const doc: CompiledMemoryDoc = MemorySearchIndex.compile(m);
 
       let score: number = 0;
       let tier: number = 3;
       let matchSource: string = '图片文字 OCR';
-      let excerptSource: string = m.userNote.length > 0 ? m.userNote : m.ocrText;
+      let matchKind: RecallMatchKind = 'lexical';
+      let excerptSource: string = m.userNote.length > 0 ? m.userNote : doc.ocrRaw;
 
-      if (titleNoteFold.includes(qFold)) {
+      if (doc.titleNoteFold.includes(qFold)) {
         score += 24;
         tier = 0;
         matchSource = '标题与备注';
         excerptSource = m.userNote.length > 0 ? m.userNote : m.title;
-      } else if (locationFold.includes(qFold)) {
+      } else if (doc.locationFold.includes(qFold)) {
         score += 18;
         tier = 1;
         matchSource = '位置地点';
-        excerptSource = locationRaw;
-      } else if (tagsFold.includes(qFold)) {
+        excerptSource = doc.locationRaw;
+      } else if (doc.tagsFold.includes(qFold)) {
         score += 16;
         tier = 1;
         matchSource = '标签与凭证';
-        excerptSource = tagsRaw;
-      } else if (ocrFold.includes(qFold)) {
+        excerptSource = doc.tagsRaw;
+      } else if (doc.ocrFold.includes(qFold)) {
         score += 14;
         tier = 2;
         matchSource = '图片文字 OCR';
-        excerptSource = ocrRaw;
+        excerptSource = doc.ocrRaw;
       }
 
       for (let t: number = 0; t < finalTerms.length; t++) {
         const term: string = finalTerms[t];
         const weight: number = term.length >= 2 ? 3 : 1;
-        if (titleNoteFold.includes(term)) {
+        if (doc.titleNoteFold.includes(term)) {
           score += weight * 2;
           if (tier > 0) {
             tier = 0;
             matchSource = '标题与备注';
             excerptSource = m.userNote.length > 0 ? m.userNote : m.title;
           }
-        } else if (locationFold.includes(term)) {
+        } else if (doc.locationFold.includes(term)) {
           score += weight * 1.5;
           if (tier > 1) {
             tier = 1;
             matchSource = '位置地点';
-            excerptSource = locationRaw;
+            excerptSource = doc.locationRaw;
           }
-        } else if (tagsFold.includes(term)) {
+        } else if (doc.tagsFold.includes(term)) {
           score += weight * 1.4;
           if (tier > 1) {
             tier = 1;
             matchSource = '标签与凭证';
-            excerptSource = tagsRaw;
+            excerptSource = doc.tagsRaw;
           }
-        } else if (ocrFold.includes(term)) {
+        } else if (doc.ocrFold.includes(term)) {
           score += weight;
           if (tier > 2) {
             tier = 2;
             matchSource = '图片文字 OCR';
-            excerptSource = ocrRaw;
+            excerptSource = doc.ocrRaw;
           }
         }
       }
@@ -459,7 +707,7 @@ export class MemoryRecallEngine {
         const pyTitle: PinyinMatchResult = TextSearchToolkit.matchPinyinQuery(m.title, effectiveQuery);
         const pyLoc: PinyinMatchResult = pyTitle.matched
           ? pyTitle
-          : TextSearchToolkit.matchPinyinQuery(locationRaw, effectiveQuery);
+          : TextSearchToolkit.matchPinyinQuery(doc.locationRaw, effectiveQuery);
         const pyNote: PinyinMatchResult = (pyTitle.matched || pyLoc.matched)
           ? pyLoc
           : TextSearchToolkit.matchPinyinQuery(m.userNote, effectiveQuery);
@@ -468,7 +716,8 @@ export class MemoryRecallEngine {
           score = Math.max(4, 10 - rank * 2);
           tier = pyTitle.matched ? 0 : 1;
           matchSource = '拼音首字母';
-          excerptSource = pyTitle.matched ? m.title : (pyLoc.matched ? locationRaw : m.userNote);
+          matchKind = 'pinyin';
+          excerptSource = pyTitle.matched ? m.title : (pyLoc.matched ? doc.locationRaw : m.userNote);
         }
       }
 
@@ -483,10 +732,11 @@ export class MemoryRecallEngine {
           card: m,
           score,
           tier,
-          archivedPenalty: m.lifecycle === 'archived' ? 1 : 0,
+          archivedPenalty: m.lifecycle === MemoryLifecycleConst.ARCHIVED ? 1 : 0,
           frecency: frec,
           matchSource,
           matchedExcerpt: ex.excerpt,
+          matchKind,
         });
       }
     }
@@ -522,6 +772,8 @@ export class MemoryRecallEngine {
         matchPercent: pct,
         matchSource: s.matchSource,
         matchedExcerpt: s.matchedExcerpt,
+        matchKind: s.matchKind,
+        accessibleMatchLabel: MemoryRecallEngine.formatAccessibleMatchLabel(s.matchSource, s.matchKind, false),
       };
       return item;
     });
@@ -554,32 +806,29 @@ export class MemoryRecallEngine {
     const baseTokens: string[] = stripped
       .split(/\s+/)
       .filter((t: string) => t.length > 0);
-    const expanded: string[] = [];
+    const seen: Set<string> = new Set<string>();
     for (let i: number = 0; i < baseTokens.length; i++) {
       const tok: string = baseTokens[i];
-      expanded.push(tok);
-      if (tok.length >= 3) {
-        for (let j: number = 0; j < tok.length - 1; j++) {
-          expanded.push(tok.slice(j, j + 2));
+      seen.add(tok);
+      const tokSyns: string[] | undefined = SYNONYM_MAP[tok];
+      if (tokSyns !== undefined) {
+        for (let s: number = 0; s < tokSyns.length; s++) {
+          seen.add(tokSyns[s]);
         }
       }
-    }
-
-    const finalTerms: string[] = [];
-    for (let i: number = 0; i < expanded.length; i++) {
-      const term: string = expanded[i];
-      if (!finalTerms.includes(term)) {
-        finalTerms.push(term);
-      }
-      const syns: string[] | undefined = SYNONYM_MAP[term];
-      if (syns !== undefined) {
-        for (let s: number = 0; s < syns.length; s++) {
-          if (!finalTerms.includes(syns[s])) {
-            finalTerms.push(syns[s]);
+      if (tok.length >= 3) {
+        for (let j: number = 0; j < tok.length - 1; j++) {
+          const bigram: string = tok.slice(j, j + 2);
+          seen.add(bigram);
+          const bgSyns: string[] | undefined = SYNONYM_MAP[bigram];
+          if (bgSyns !== undefined) {
+            for (let s: number = 0; s < bgSyns.length; s++) {
+              seen.add(bgSyns[s]);
+            }
           }
         }
       }
     }
-    return finalTerms;
+    return Array.from(seen);
   }
 }

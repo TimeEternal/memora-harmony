@@ -1,5 +1,14 @@
-import { CardVisualKind, LocationContext, MemoryCard, SpaceItem } from '../../model/MemoraModels';
+import {
+  CardVisualKind,
+  FeedFilterConst,
+  LocationContext,
+  MemoryCard,
+  MemoryLifecycleConst,
+  MemoryPrivacyConst,
+  SpaceItem,
+} from '../../model/MemoraModels';
 import { AiCaptureDraft, ContextEngineService } from '../harmony/ContextEngineService';
+import { CompiledMemoryDoc, MemorySearchIndex } from '../harmony/MemoryRecallEngine';
 import { NativeKitsService } from '../harmony/NativeKitsService';
 import { ResolvedTemporalEvent, TemporalResolver } from '../harmony/TemporalResolver';
 import {
@@ -14,6 +23,7 @@ export const PIPELINE_GEO: number = 4;
 export const PIPELINE_SYNC: number = 8;
 
 const HOUR_MS: number = 60 * 60 * 1000;
+const SWEEP_THROTTLE_MS: number = 1000;
 
 export interface MemoryUsageStat {
   opens: number;
@@ -35,6 +45,7 @@ export class LocalMemoryRepository {
   private static instance: LocalMemoryRepository | null = null;
   private spaces: SpaceItem[] = [];
   private memories: MemoryCard[] = [];
+  private lastSweepAtMs: number = 0;
   private usageStats: Map<string, MemoryUsageStat> = new Map<string, MemoryUsageStat>();
   private pipelineStates: Map<string, MemoryPipelineState> = new Map<string, MemoryPipelineState>();
 
@@ -335,14 +346,18 @@ export class LocalMemoryRepository {
    * badges against `nowMs` so no card stays stuck showing a stale relative phrase.
    */
   sweepExpiredMemories(nowMs: number = Date.now()): number {
+    this.lastSweepAtMs = nowMs;
     let archivedCount: number = 0;
     for (let i: number = 0; i < this.memories.length; i++) {
       const m: MemoryCard = this.memories[i];
-      if (m.lifecycle === 'deleted' || m.lifecycle === 'archived') {
+      if (
+        m.lifecycle === MemoryLifecycleConst.DELETED ||
+        m.lifecycle === MemoryLifecycleConst.ARCHIVED
+      ) {
         continue;
       }
       if (TemporalResolver.isExpired(m, nowMs)) {
-        m.lifecycle = 'archived';
+        m.lifecycle = MemoryLifecycleConst.ARCHIVED;
         m.urgencyBadge = undefined;
         m.syncVersion = nowMs;
         this.touchSpaceVersion(m.spaceId);
@@ -354,6 +369,50 @@ export class LocalMemoryRepository {
       }
     }
     return archivedCount;
+  }
+
+  private ensureSwept(nowMs: number = Date.now()): void {
+    if (nowMs - this.lastSweepAtMs >= SWEEP_THROTTLE_MS) {
+      this.sweepExpiredMemories(nowMs);
+    }
+  }
+
+  matchesFeedFilter(
+    card: MemoryCard,
+    tab: string,
+    filterPill: string,
+    spaceIdFilter: string = ''
+  ): boolean {
+    if (spaceIdFilter.length > 0 && card.spaceId !== spaceIdFilter) {
+      return false;
+    }
+    if (tab === 'shared' && !card.isSharedSpace) {
+      return false;
+    }
+    if (tab === 'now') {
+      const isContextual: boolean =
+        (card.location !== undefined && card.location.geofenceEnabled) ||
+        (card.urgencyBadge !== undefined && card.urgencyBadge.length > 0);
+      if (!isContextual) {
+        return false;
+      }
+    }
+    if (filterPill === FeedFilterConst.NEARBY) {
+      return card.location !== undefined && card.location.geofenceEnabled;
+    }
+    if (filterPill === FeedFilterConst.BOOKING) {
+      return card.urgencyBadge !== undefined && card.urgencyBadge.length > 0;
+    }
+    if (filterPill === FeedFilterConst.DINING) {
+      return card.category === 'dining';
+    }
+    if (filterPill === FeedFilterConst.PICKUP) {
+      return card.category === 'pickup';
+    }
+    if (filterPill === FeedFilterConst.PRIVATE) {
+      return card.privacy === MemoryPrivacyConst.LOCAL_ONLY;
+    }
+    return true;
   }
 
   getSpaces(): SpaceItem[] {
@@ -388,9 +447,11 @@ export class LocalMemoryRepository {
   }
 
   getActiveMemories(): MemoryCard[] {
-    this.sweepExpiredMemories();
+    this.ensureSwept();
     return this.memories.filter(
-      (m: MemoryCard) => m.lifecycle !== 'deleted' && m.lifecycle !== 'archived'
+      (m: MemoryCard) =>
+        m.lifecycle !== MemoryLifecycleConst.DELETED &&
+        m.lifecycle !== MemoryLifecycleConst.ARCHIVED
     );
   }
 
@@ -595,7 +656,7 @@ export class LocalMemoryRepository {
     spaceIdFilter: string = ''
   ): MemoryCard[] {
     const nowMs: number = Date.now();
-    this.sweepExpiredMemories(nowMs);
+    this.ensureSwept(nowMs);
     const parsed: ParsedSearchQuery = TextSearchToolkit.parseSearchQuery(query, nowMs);
     if (parsed.conflict) {
       return [];
@@ -608,10 +669,14 @@ export class LocalMemoryRepository {
       : '';
 
     const filtered: MemoryCard[] = this.getMemories().filter((m: MemoryCard) => {
-      if (m.lifecycle === 'archived' && qFold.length === 0 && !parsed.includeArchived) {
+      if (
+        m.lifecycle === MemoryLifecycleConst.ARCHIVED &&
+        qFold.length === 0 &&
+        !parsed.includeArchived
+      ) {
         return false;
       }
-      if (spaceIdFilter.length > 0 && m.spaceId !== spaceIdFilter) {
+      if (!this.matchesFeedFilter(m, tab, filterPill, spaceIdFilter)) {
         return false;
       }
       if (parsed.category !== '' && m.category !== parsed.category) {
@@ -620,67 +685,31 @@ export class LocalMemoryRepository {
       if (parsed.privacyFilter !== '' && m.privacy !== parsed.privacyFilter) {
         return false;
       }
-      if (spaceHintFold.length > 0) {
-        const spFold: string = TextSearchToolkit.foldTextWithOffsets(m.spaceName).folded;
-        if (!spFold.includes(spaceHintFold)) {
-          return false;
-        }
+      const doc: CompiledMemoryDoc = MemorySearchIndex.compile(m);
+      if (spaceHintFold.length > 0 && !doc.spaceNameFold.includes(spaceHintFold)) {
+        return false;
       }
       if (!TextSearchToolkit.matchesTimeWindow(m, parsed.afterMs, parsed.beforeMs, nowMs)) {
         return false;
       }
 
-      if (tab === 'shared' && !m.isSharedSpace) {
-        return false;
-      }
-      if (tab === 'now') {
-        const isContextual: boolean =
-          (m.location !== undefined && m.location.geofenceEnabled) ||
-          (m.urgencyBadge !== undefined && m.urgencyBadge.length > 0);
-        if (!isContextual) {
-          return false;
-        }
-      }
-
-      if (filterPill === 'nearby') {
-        if (m.location === undefined || !m.location.geofenceEnabled) {
-          return false;
-        }
-      } else if (filterPill === 'booking') {
-        if (m.urgencyBadge === undefined || m.urgencyBadge.length === 0) {
-          return false;
-        }
-      } else if (filterPill === 'dining') {
-        if (m.category !== 'dining') {
-          return false;
-        }
-      } else if (filterPill === 'pickup') {
-        if (m.category !== 'pickup') {
-          return false;
-        }
-      } else if (filterPill === 'private') {
-        if (m.privacy !== 'local_only') {
-          return false;
-        }
-      }
-
       if (qFold.length === 0) {
         return true;
       }
-      const rawHaystack: string =
-        `${m.title} ${m.userNote} ${m.ocrText} ${m.spaceName} ${m.location?.locationName ?? ''} ${m.location?.businessDistrict ?? ''} ${m.location?.fullAddress ?? ''}`;
-      const foldedHaystack: string = TextSearchToolkit.foldTextWithOffsets(rawHaystack).folded;
-      if (foldedHaystack.includes(qFold) || foldedHaystack.includes(synonymQ)) {
+      if (doc.combinedSearchFold.includes(qFold) || doc.combinedSearchFold.includes(synonymQ)) {
         return true;
       }
-      const py: PinyinMatchResult = TextSearchToolkit.matchPinyinQuery(rawHaystack, parsed.freeText);
+      const py: PinyinMatchResult = TextSearchToolkit.matchPinyinQuery(
+        doc.combinedSearchRaw,
+        parsed.freeText
+      );
       return py.matched;
     });
 
     if (qFold.length > 0 || this.usageStats.size > 0) {
       filtered.sort((a: MemoryCard, b: MemoryCard): number => {
-        const archA: number = a.lifecycle === 'archived' ? 1 : 0;
-        const archB: number = b.lifecycle === 'archived' ? 1 : 0;
+        const archA: number = a.lifecycle === MemoryLifecycleConst.ARCHIVED ? 1 : 0;
+        const archB: number = b.lifecycle === MemoryLifecycleConst.ARCHIVED ? 1 : 0;
         if (archA !== archB) {
           return archA - archB;
         }
@@ -1085,8 +1114,9 @@ export class LocalMemoryRepository {
   deleteMemory(memoryId: string): void {
     const target: MemoryCard | undefined = this.getMemoryById(memoryId);
     if (target !== undefined) {
-      target.lifecycle = 'deleted';
+      target.lifecycle = MemoryLifecycleConst.DELETED;
       target.syncVersion = Date.now();
+      MemorySearchIndex.evict(memoryId);
       this.touchSpaceVersion(target.spaceId);
     }
   }

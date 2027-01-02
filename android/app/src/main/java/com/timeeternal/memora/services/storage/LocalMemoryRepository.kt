@@ -1,17 +1,22 @@
 package com.timeeternal.memora.services.storage
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import com.timeeternal.memora.model.CardVisualKindConst
 import com.timeeternal.memora.model.ExtractedFields
+import com.timeeternal.memora.model.FeedFilterConst
 import com.timeeternal.memora.model.LocationContext
 import com.timeeternal.memora.model.MemoryCard
 import com.timeeternal.memora.model.MemoryCategoryConst
+import com.timeeternal.memora.model.MemoryLifecycleConst
 import com.timeeternal.memora.model.MemoryPipelineState
+import com.timeeternal.memora.model.MemoryPrivacyConst
 import com.timeeternal.memora.model.MemoryUsageStat
 import com.timeeternal.memora.model.PersistedStoreData
 import com.timeeternal.memora.model.SpaceItem
 import com.timeeternal.memora.services.engine.AiCaptureDraft
 import com.timeeternal.memora.services.engine.ContextEngineService
+import com.timeeternal.memora.services.engine.MemorySearchIndex
 import com.timeeternal.memora.services.engine.TemporalResolver
 import com.timeeternal.memora.services.engine.TextSearchToolkit
 import com.timeeternal.memora.services.platform.GeoNavigationHelper
@@ -29,7 +34,9 @@ const val PIPELINE_GEO = 4
 const val PIPELINE_SYNC = 8
 
 private const val HOUR_MS = 3_600_000L
+private const val SWEEP_THROTTLE_MS = 1_000L
 
+@Immutable
 data class RepoSnapshot(
     val version: Long = 0L,
     val spaces: List<SpaceItem> = emptyList(),
@@ -38,10 +45,12 @@ data class RepoSnapshot(
     val pipelineStates: Map<String, MemoryPipelineState> = emptyMap()
 ) {
     fun getNonDeletedMemories(): List<MemoryCard> =
-        memories.filter { it.lifecycle != "deleted" }
+        memories.filter { it.lifecycle != MemoryLifecycleConst.DELETED }
 
     fun getActiveMemories(): List<MemoryCard> =
-        memories.filter { it.lifecycle != "deleted" && it.lifecycle != "archived" }
+        memories.filter {
+            it.lifecycle != MemoryLifecycleConst.DELETED && it.lifecycle != MemoryLifecycleConst.ARCHIVED
+        }
 
     fun getMemoryById(memoryId: String): MemoryCard? =
         memories.firstOrNull { it.memoryId == memoryId }
@@ -60,7 +69,7 @@ data class RepoSnapshot(
     }
 
     fun getLocatedMemoryCount(): Int = getActiveMemories().count { it.location != null }
-    fun getPrivateMemoryCount(): Int = getActiveMemories().count { it.privacy == "local_only" }
+    fun getPrivateMemoryCount(): Int = getActiveMemories().count { it.privacy == MemoryPrivacyConst.LOCAL_ONLY }
 }
 
 /**
@@ -74,6 +83,7 @@ class LocalMemoryRepository private constructor() {
     }
 
     private var storageFile: File? = null
+    private var lastSweepAtMs: Long = 0L
     private val spaces = mutableListOf<SpaceItem>()
     private val memories = mutableListOf<MemoryCard>()
     private val usageStats = mutableMapOf<String, MemoryUsageStat>()
@@ -289,12 +299,13 @@ class LocalMemoryRepository private constructor() {
 
     @Synchronized
     fun sweepExpiredMemories(nowMs: Long = System.currentTimeMillis()): Int {
+        lastSweepAtMs = nowMs
         var archived = 0
         for (i in memories.indices) {
             val m = memories[i]
-            if (m.lifecycle == "deleted" || m.lifecycle == "archived") continue
+            if (m.lifecycle == MemoryLifecycleConst.DELETED || m.lifecycle == MemoryLifecycleConst.ARCHIVED) continue
             if (TemporalResolver.isExpired(m, nowMs)) {
-                memories[i] = m.copy(lifecycle = "archived", urgencyBadge = null, syncVersion = nowMs)
+                memories[i] = m.copy(lifecycle = MemoryLifecycleConst.ARCHIVED, urgencyBadge = null, syncVersion = nowMs)
                 touchSpaceVersion(m.spaceId)
                 archived++
             } else if (m.eventAt != null || m.remindAt != null) {
@@ -302,6 +313,36 @@ class LocalMemoryRepository private constructor() {
             }
         }
         return archived
+    }
+
+    @Synchronized
+    private fun ensureSwept(nowMs: Long = System.currentTimeMillis()) {
+        if (nowMs - lastSweepAtMs >= SWEEP_THROTTLE_MS) {
+            val changed = sweepExpiredMemories(nowMs)
+            if (changed > 0) emitSnapshot()
+        }
+    }
+
+    fun matchesFeedFilter(
+        card: MemoryCard,
+        tab: String,
+        filterPill: String,
+        spaceIdFilter: String = ""
+    ): Boolean {
+        if (spaceIdFilter.isNotEmpty() && card.spaceId != spaceIdFilter) return false
+        if (tab == "shared" && !card.isSharedSpace) return false
+        if (tab == "now") {
+            val isContextual = (card.location?.geofenceEnabled == true) || !card.urgencyBadge.isNullOrEmpty()
+            if (!isContextual) return false
+        }
+        return when (filterPill) {
+            FeedFilterConst.NEARBY -> card.location?.geofenceEnabled == true
+            FeedFilterConst.BOOKING -> !card.urgencyBadge.isNullOrEmpty()
+            FeedFilterConst.DINING -> card.category == MemoryCategoryConst.DINING
+            FeedFilterConst.PICKUP -> card.category == MemoryCategoryConst.PICKUP
+            FeedFilterConst.PRIVATE -> card.privacy == MemoryPrivacyConst.LOCAL_ONLY
+            else -> true
+        }
     }
 
     private fun touchSpaceVersion(spaceId: String) {
@@ -408,6 +449,7 @@ class LocalMemoryRepository private constructor() {
 
     fun searchMemories(query: String, tab: String, filterPill: String, spaceIdFilter: String = ""): List<MemoryCard> {
         val nowMs = System.currentTimeMillis()
+        ensureSwept(nowMs)
         val parsed = TextSearchToolkit.parseSearchQuery(query, nowMs)
         if (parsed.conflict) return emptyList()
 
@@ -416,33 +458,22 @@ class LocalMemoryRepository private constructor() {
         val spaceHintFold = if (parsed.spaceHint.isNotEmpty()) TextSearchToolkit.foldTextWithOffsets(parsed.spaceHint).folded else ""
 
         val filtered = getMemories().filter { m ->
-            if (m.lifecycle == "archived" && qFold.isEmpty() && !parsed.includeArchived) return@filter false
-            if (spaceIdFilter.isNotEmpty() && m.spaceId != spaceIdFilter) return@filter false
+            if (m.lifecycle == MemoryLifecycleConst.ARCHIVED && qFold.isEmpty() && !parsed.includeArchived) return@filter false
+            if (!matchesFeedFilter(m, tab, filterPill, spaceIdFilter)) return@filter false
             if (parsed.category.isNotEmpty() && m.category != parsed.category) return@filter false
             if (parsed.privacyFilter.isNotEmpty() && m.privacy != parsed.privacyFilter) return@filter false
-            if (spaceHintFold.isNotEmpty() && !TextSearchToolkit.foldTextWithOffsets(m.spaceName).folded.contains(spaceHintFold)) return@filter false
+            val doc = MemorySearchIndex.compile(m)
+            if (spaceHintFold.isNotEmpty() && !doc.spaceNameFold.contains(spaceHintFold)) return@filter false
             if (!TextSearchToolkit.matchesTimeWindow(m, parsed.afterMs, parsed.beforeMs, nowMs)) return@filter false
-            if (tab == "shared" && !m.isSharedSpace) return@filter false
-            if (tab == "now") {
-                val isContextual = (m.location?.geofenceEnabled == true) || !m.urgencyBadge.isNullOrEmpty()
-                if (!isContextual) return@filter false
-            }
-            when (filterPill) {
-                "nearby" -> if (m.location?.geofenceEnabled != true) return@filter false
-                "booking" -> if (m.urgencyBadge.isNullOrEmpty()) return@filter false
-                "dining" -> if (m.category != MemoryCategoryConst.DINING) return@filter false
-                "pickup" -> if (m.category != MemoryCategoryConst.PICKUP) return@filter false
-                "private" -> if (m.privacy != "local_only") return@filter false
-            }
             if (qFold.isEmpty()) return@filter true
-            val hay = "${m.title} ${m.userNote} ${m.ocrText} ${m.spaceName} ${m.location?.locationName.orEmpty()} ${m.location?.businessDistrict.orEmpty()} ${m.location?.fullAddress.orEmpty()}"
-            val folded = TextSearchToolkit.foldTextWithOffsets(hay).folded
-            folded.contains(qFold) || folded.contains(synonymQ) || TextSearchToolkit.matchPinyinQuery(hay, parsed.freeText).matched
+            doc.combinedSearchFold.contains(qFold) ||
+                doc.combinedSearchFold.contains(synonymQ) ||
+                TextSearchToolkit.matchPinyinQuery(doc.combinedSearchRaw, parsed.freeText).matched
         }
 
         return if (qFold.isNotEmpty() || usageStats.isNotEmpty()) {
             filtered.sortedWith(
-                compareBy<MemoryCard> { if (it.lifecycle == "archived") 1 else 0 }
+                compareBy<MemoryCard> { if (it.lifecycle == MemoryLifecycleConst.ARCHIVED) 1 else 0 }
                     .thenByDescending { getFrecencyScore(it.memoryId, nowMs) }
                     .thenByDescending { it.syncVersion }
             )
@@ -713,7 +744,8 @@ class LocalMemoryRepository private constructor() {
     fun deleteMemory(memoryId: String) {
         val idx = memories.indexOfFirst { it.memoryId == memoryId }
         if (idx >= 0) {
-            memories[idx] = memories[idx].copy(lifecycle = "deleted", syncVersion = System.currentTimeMillis())
+            memories[idx] = memories[idx].copy(lifecycle = MemoryLifecycleConst.DELETED, syncVersion = System.currentTimeMillis())
+            MemorySearchIndex.evict(memoryId)
             touchSpaceVersion(memories[idx].spaceId)
             commit()
         }

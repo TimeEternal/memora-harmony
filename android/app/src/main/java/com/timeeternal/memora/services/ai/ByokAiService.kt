@@ -2,7 +2,9 @@ package com.timeeternal.memora.services.ai
 
 import com.timeeternal.memora.model.ByokConfig
 import com.timeeternal.memora.model.ExtractedFields
+import com.timeeternal.memora.services.network.ApiTimeoutProfile
 import com.timeeternal.memora.services.network.HttpClient
+import com.timeeternal.memora.services.network.MemoraEndpoints
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -177,14 +179,13 @@ class ByokAiService private constructor() {
             )
         )
         val rawResp = HttpClient.requestText(
-            url = "$normalized/chat/completions",
+            url = "$normalized${MemoraEndpoints.CHAT_COMPLETIONS}",
             method = "POST",
             accessToken = apiKey,
             extraHeaders = mapOf("X-Title" to "Memora Android"),
             bodyJson = json.encodeToString(body),
             errorPrefix = "BYOK_UPSTREAM_ERROR",
-            connectTimeoutSec = 10,
-            readTimeoutSec = 25
+            timeoutProfile = ApiTimeoutProfile.BYOK_COMPLETION
         )
         val payload = json.parseToJsonElement(rawResp).jsonObject
         val choices = payload["choices"]?.jsonArray ?: throw IllegalStateException("BYOK_INVALID_RESPONSE")
@@ -205,13 +206,12 @@ class ByokAiService private constructor() {
     ): ExtractedFields {
         assertNotSensitive(ocrText, userNote)
         val raw = HttpClient.requestText(
-            url = "${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/ai/free-extract",
+            url = "${HttpClient.normalizeBaseUrl(serverBaseUrl)}${MemoraEndpoints.AI_FREE_EXTRACT}",
             method = "POST",
             accessToken = accessToken.takeIf { it.isNotEmpty() },
             bodyJson = json.encodeToString(FreeExtractBody(ocrText, userNote)),
             errorPrefix = "FREE_CHANNEL_FAILED",
-            connectTimeoutSec = 10,
-            readTimeoutSec = 20
+            timeoutProfile = ApiTimeoutProfile.STANDARD
         )
         val fieldsEl = json.parseToJsonElement(raw).jsonObject["fields"]
             ?: throw IllegalStateException("FREE_CHANNEL_INVALID_JSON")
@@ -230,13 +230,12 @@ class ByokAiService private constructor() {
         assertNotSensitive(ocrText, voiceText)
         val body = MotivationEnrichBody(voiceText, ocrText, hasLocalPhoto, currentDistrict, recentMemories)
         val raw = HttpClient.requestText(
-            url = "${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/ai/enrich-motivation",
+            url = "${HttpClient.normalizeBaseUrl(serverBaseUrl)}${MemoraEndpoints.AI_ENRICH_MOTIVATION}",
             method = "POST",
             accessToken = accessToken.takeIf { it.isNotEmpty() },
             bodyJson = json.encodeToString(body),
             errorPrefix = "MOTIVATION_ENRICH_FAILED",
-            connectTimeoutSec = 12,
-            readTimeoutSec = 20
+            timeoutProfile = ApiTimeoutProfile.AI_ENRICH
         )
         return json.decodeFromString(raw)
     }
@@ -249,12 +248,11 @@ class ByokAiService private constructor() {
         rawDistrict: String
     ): ResolvedPoiResponse {
         val raw = HttpClient.requestText(
-            url = "${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/geo/resolve-poi",
+            url = "${HttpClient.normalizeBaseUrl(serverBaseUrl)}${MemoraEndpoints.GEO_RESOLVE_POI}",
             method = "POST",
             bodyJson = json.encodeToString(ResolvePoiBody(latitude, longitude, rawAddress, rawDistrict)),
             errorPrefix = "RESOLVE_POI_FAILED",
-            connectTimeoutSec = 5,
-            readTimeoutSec = 7
+            timeoutProfile = ApiTimeoutProfile.FAST_REALTIME
         )
         return json.decodeFromString(raw)
     }
@@ -265,12 +263,11 @@ class ByokAiService private constructor() {
         memories: List<RouteMemorySummaryPayload>
     ): RouteVoiceIntentResponse {
         val raw = HttpClient.requestText(
-            url = "${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/ai/route-intent",
+            url = "${HttpClient.normalizeBaseUrl(serverBaseUrl)}${MemoraEndpoints.AI_ROUTE_INTENT}",
             method = "POST",
             bodyJson = json.encodeToString(RouteVoiceIntentBody(voiceText, memories)),
             errorPrefix = "ROUTE_INTENT_FAILED",
-            connectTimeoutSec = 5,
-            readTimeoutSec = 7
+            timeoutProfile = ApiTimeoutProfile.FAST_REALTIME
         )
         return json.decodeFromString(raw)
     }
@@ -285,12 +282,11 @@ class ByokAiService private constructor() {
     ): PhotoVisionResponse {
         assertNotSensitive(ocrText, userNote)
         val raw = HttpClient.requestText(
-            url = "${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/ai/analyze-photo",
+            url = "${HttpClient.normalizeBaseUrl(serverBaseUrl)}${MemoraEndpoints.AI_ANALYZE_PHOTO}",
             method = "POST",
             bodyJson = json.encodeToString(PhotoVisionBody(imageBase64, "image/jpeg", ocrText, userNote, locationName, photoTakenLabel)),
             errorPrefix = "PHOTO_VISION_FAILED",
-            connectTimeoutSec = 8,
-            readTimeoutSec = 16
+            timeoutProfile = ApiTimeoutProfile.PHOTO_VISION
         )
         return json.decodeFromString(raw)
     }

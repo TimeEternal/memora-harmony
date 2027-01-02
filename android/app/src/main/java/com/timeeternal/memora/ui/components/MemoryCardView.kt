@@ -37,10 +37,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.timeeternal.memora.model.CardVisualKindConst
 import com.timeeternal.memora.model.MemoryCard
+import com.timeeternal.memora.model.MemoryPrivacyConst
 import com.timeeternal.memora.theme.MemoraThemeTokens
-import com.timeeternal.memora.theme.parseHexColor
+import com.timeeternal.memora.utils.CardHeroModel
+import com.timeeternal.memora.utils.MemoryCardPresentation
 import com.timeeternal.memora.utils.MemoryFormatters
 
 @Composable
@@ -57,17 +58,17 @@ fun MemoryCardView(
         animationSpec = spring(dampingRatio = 0.75f, stiffness = 420f),
         label = "cardScale"
     )
-    val heroH = card.heroHeight.coerceIn(112, 220).dp
-    val accentColor = parseHexColor(card.heroAccentHex, MemoraThemeTokens.InkPrimary)
-    val bgTop = parseHexColor(card.heroBgHex, MemoraThemeTokens.BgSubtle)
 
-    val eyebrow = when {
-        card.privacy == "local_only" -> "PRIVATE"
-        card.visualKind == CardVisualKindConst.VOUCHER -> "VOUCHER"
-        card.visualKind == CardVisualKindConst.PICKUP_CODE -> "PICKUP"
-        card.visualKind == CardVisualKindConst.NOTICE_STACK -> "UPDATE"
-        else -> card.category.uppercase()
+    val pres = remember(
+        card.memoryId,
+        card.syncVersion,
+        card.location?.distanceMeters,
+        card.urgencyBadge,
+        card.threadCount
+    ) {
+        MemoryFormatters.resolvePresentation(card)
     }
+    val heroH = pres.clampedHeroHeightDp.dp
 
     Column(
         modifier = modifier
@@ -77,7 +78,12 @@ fun MemoryCardView(
                 scaleY = scale
                 alpha = if (pressed) 0.93f else 1f
             }
-            .shadow(8.dp, RoundedCornerShape(MemoraThemeTokens.RadiusCard), ambientColor = MemoraThemeTokens.ShadowCard, spotColor = MemoraThemeTokens.ShadowCard)
+            .shadow(
+                8.dp,
+                RoundedCornerShape(MemoraThemeTokens.RadiusCard),
+                ambientColor = MemoraThemeTokens.ShadowCard,
+                spotColor = MemoraThemeTokens.ShadowCard
+            )
             .clip(RoundedCornerShape(MemoraThemeTokens.RadiusCard))
             .background(MemoraThemeTokens.BgCard)
             .border(0.5.dp, MemoraThemeTokens.BorderHairline, RoundedCornerShape(MemoraThemeTokens.RadiusCard))
@@ -87,68 +93,55 @@ fun MemoryCardView(
             }
     ) {
         Box(modifier = Modifier.fillMaxWidth().height(heroH)) {
-            if (MemoryFormatters.hasCardPhoto(card)) {
-                MemoryPhotoImage(
-                    card = card,
-                    modifier = Modifier.fillMaxWidth().height(heroH)
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x6612131A))))
-                )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(heroH)
-                        .background(Brush.linearGradient(listOf(bgTop, MemoraThemeTokens.BgCard)))
-                        .padding(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = if (card.location != null) 30.dp else 14.dp,
-                            bottom = 26.dp
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = eyebrow,
-                        style = TextStyle(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.2.sp,
-                            color = accentColor.copy(alpha = 0.85f)
-                        ),
+            when (val hero = pres.hero) {
+                CardHeroModel.Photo -> {
+                    MemoryPhotoImage(
+                        card = card,
+                        modifier = Modifier.fillMaxWidth().height(heroH)
+                    )
+                    Box(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0x14000000))
-                            .padding(horizontal = 8.dp, vertical = 2.5.dp)
-                    )
-                    Text(
-                        text = card.heroHeadline,
-                        style = MemoraThemeTokens.tabularStyle(
-                            fontSize = if (card.visualKind == CardVisualKindConst.VOUCHER || card.visualKind == CardVisualKindConst.PICKUP_CODE) 22.sp else 15.5.sp,
-                            color = accentColor,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        textAlign = TextAlign.Center,
-                        maxLines = 2
-                    )
-                    Text(
-                        text = card.heroSubline,
-                        fontSize = 12.sp,
-                        color = MemoraThemeTokens.InkSecondary,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x6612131A))))
                     )
                 }
+
+                is CardHeroModel.CodeVoucher -> NonPhotoHeroSurface(
+                    pres = pres,
+                    eyebrow = hero.eyebrow,
+                    headline = hero.headline,
+                    subline = hero.subline,
+                    hasLocationPill = pres.locationPill != null
+                )
+
+                is CardHeroModel.NoticeUpdate -> NonPhotoHeroSurface(
+                    pres = pres,
+                    eyebrow = hero.eyebrow,
+                    headline = hero.headline,
+                    subline = hero.subline,
+                    hasLocationPill = pres.locationPill != null
+                )
+
+                is CardHeroModel.PrivateVault -> NonPhotoHeroSurface(
+                    pres = pres,
+                    eyebrow = hero.eyebrow,
+                    headline = hero.headline,
+                    subline = hero.subline,
+                    hasLocationPill = pres.locationPill != null
+                )
+
+                is CardHeroModel.EditorialSummary -> NonPhotoHeroSurface(
+                    pres = pres,
+                    eyebrow = hero.eyebrow,
+                    headline = hero.headline,
+                    subline = hero.subline,
+                    hasLocationPill = pres.locationPill != null
+                )
             }
 
-            // Corner-aligned overlay pills
+            // Corner-aligned overlay pills (pre-formatted in MemoryCardPresentation)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -157,10 +150,9 @@ fun MemoryCardView(
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(modifier = Modifier.fillMaxWidth()) {
-                    if (card.location != null) {
-                        val distLabel = card.location.distanceMeters?.let { " ${MemoryFormatters.formatDistance(it)}" }.orEmpty()
+                    pres.locationPill?.let { locLabel ->
                         Text(
-                            text = "${card.location.businessDistrict.replace("商圈", "")}$distLabel",
+                            text = locLabel,
                             style = MemoraThemeTokens.tabularStyle(11.sp, MemoraThemeTokens.InkOnDark, FontWeight.Medium),
                             maxLines = 1,
                             modifier = Modifier
@@ -177,9 +169,9 @@ fun MemoryCardView(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom
                 ) {
-                    if (!card.urgencyBadge.isNullOrEmpty()) {
+                    pres.urgencyPill?.let { urgLabel ->
                         Text(
-                            text = card.urgencyBadge,
+                            text = urgLabel,
                             style = MemoraThemeTokens.tabularStyle(11.sp, MemoraThemeTokens.InkOnDark, FontWeight.Bold),
                             maxLines = 1,
                             modifier = Modifier
@@ -189,19 +181,9 @@ fun MemoryCardView(
                         )
                     }
                     Spacer(modifier = Modifier.weight(1f))
-                    val relCount = card.relatedMemoryIds?.size ?: 0
-                    if (relCount > 0) {
+                    pres.relationOrThreadPill?.let { relLabel ->
                         Text(
-                            text = "关联$relCount",
-                            style = MemoraThemeTokens.tabularStyle(11.sp, MemoraThemeTokens.InkOnDark, FontWeight.Medium),
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(MemoraThemeTokens.BgDarkGlass)
-                                .padding(horizontal = 7.dp, vertical = 3.dp)
-                        )
-                    } else if (card.threadCount > 1) {
-                        Text(
-                            text = "${card.threadCount}张",
+                            text = relLabel,
                             style = MemoraThemeTokens.tabularStyle(11.sp, MemoraThemeTokens.InkOnDark, FontWeight.Medium),
                             modifier = Modifier
                                 .clip(CircleShape)
@@ -234,25 +216,26 @@ fun MemoryCardView(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
                             .background(
                                 when {
-                                    card.privacy == "local_only" -> MemoraThemeTokens.InkMuted
+                                    card.privacy == MemoryPrivacyConst.LOCAL_ONLY -> MemoraThemeTokens.InkMuted
                                     card.isSharedSpace -> MemoraThemeTokens.AccentMint
                                     else -> MemoraThemeTokens.InkPrimary
                                 }
                             )
                     )
                     Text(
-                        text = if (card.privacy == "local_only") "仅存本机" else card.spaceName,
+                        text = "${pres.spacePrefixSymbol} ${pres.spaceDisplayLabel}",
                         fontSize = 12.sp,
                         color = MemoraThemeTokens.InkMuted,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
@@ -263,5 +246,62 @@ fun MemoryCardView(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun NonPhotoHeroSurface(
+    pres: MemoryCardPresentation,
+    eyebrow: String,
+    headline: String,
+    subline: String,
+    hasLocationPill: Boolean
+) {
+    val heroH = pres.clampedHeroHeightDp.dp
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(heroH)
+            .background(Brush.linearGradient(listOf(pres.bgTopColor, MemoraThemeTokens.BgCard)))
+            .padding(
+                start = 12.dp,
+                end = 12.dp,
+                top = if (hasLocationPill) 30.dp else 14.dp,
+                bottom = 26.dp
+            ),
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = eyebrow,
+            style = TextStyle(
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.2.sp,
+                color = pres.accentColor.copy(alpha = 0.85f)
+            ),
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(Color(0x14000000))
+                .padding(horizontal = 8.dp, vertical = 2.5.dp)
+        )
+        Text(
+            text = headline,
+            style = MemoraThemeTokens.tabularStyle(
+                fontSize = if (pres.isProminentCodeHero) 22.sp else 15.5.sp,
+                color = pres.accentColor,
+                fontWeight = FontWeight.Bold
+            ),
+            textAlign = TextAlign.Center,
+            maxLines = 2
+        )
+        Text(
+            text = subline,
+            fontSize = 12.sp,
+            color = MemoraThemeTokens.InkSecondary,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

@@ -7,13 +7,18 @@ import {
   MemoryCard,
   MemoryLifecycle,
   MemoryLink,
+  MemoryPrivacyConst,
   MemoryRelationType,
   SpaceItem,
   SpaceType,
 } from '../../model/MemoraModels';
 import { AppLogger } from '../../utils/AppLogger';
 import { NativeKitsService } from '../harmony/NativeKitsService';
-import { HttpClient } from '../network/HttpClient';
+import {
+  BoundedSingleFlightCache,
+  HttpClient,
+  MemoraEndpoints,
+} from '../network/HttpClient';
 
 interface PresignUploadResponse {
   objectKey: string;
@@ -82,12 +87,24 @@ interface RegisterAssetBody {
   ocrText: string;
 }
 
+const SPACES_CACHE_TTL_MS: number = 30000;
+const RECOMMENDATIONS_CACHE_TTL_MS: number = 45000;
+const PRESIGN_UPLOAD_CACHE_TTL_MS: number = 240000;
+
 /**
  * Local-First sync client communicating with live AWS memora-server (Aurora DSQL + Private S3).
+ * Uses BoundedSingleFlightCache to coalesce concurrent timeline/space refreshes and reuse
+ * short-lived S3 presigned upload slots across retries.
  */
 export class SyncService {
   private static instance: SyncService | null = null;
   private readonly serverBaseUrl: string;
+  private readonly spacesCache: BoundedSingleFlightCache<SpaceItem[]> =
+    new BoundedSingleFlightCache<SpaceItem[]>(8, SPACES_CACHE_TTL_MS);
+  private readonly recommendationsCache: BoundedSingleFlightCache<ContextRecommendation[]> =
+    new BoundedSingleFlightCache<ContextRecommendation[]>(32, RECOMMENDATIONS_CACHE_TTL_MS);
+  private readonly presignUploadCache: BoundedSingleFlightCache<PresignUploadResponse> =
+    new BoundedSingleFlightCache<PresignUploadResponse>(64, PRESIGN_UPLOAD_CACHE_TTL_MS);
 
   private constructor(serverBaseUrl: string) {
     this.serverBaseUrl = HttpClient.normalizeBaseUrl(serverBaseUrl);
@@ -100,22 +117,47 @@ export class SyncService {
     return SyncService.instance;
   }
 
+  invalidateAllCaches(): void {
+    this.spacesCache.clear();
+    this.recommendationsCache.clear();
+    this.presignUploadCache.clear();
+  }
+
+  private static tokenBucketKey(accessToken: string): string {
+    return accessToken.length > 16 ? accessToken.slice(-16) : accessToken;
+  }
+
+  private static buildRecommendationCacheKey(
+    accessToken: string,
+    latitude?: number,
+    longitude?: number,
+    businessDistrict?: string
+  ): string {
+    const latGrid: number = latitude !== undefined ? Math.round(latitude * 1000) : -1;
+    const lngGrid: number = longitude !== undefined ? Math.round(longitude * 1000) : -1;
+    const district: string = businessDistrict !== undefined ? businessDistrict.trim() : '';
+    return `${SyncService.tokenBucketKey(accessToken)}|${latGrid}|${lngGrid}|${district}`;
+  }
+
   async listSpaces(accessToken: string): Promise<SpaceItem[]> {
-    const raw: string = await HttpClient.requestText({
-      url: `${this.serverBaseUrl}/v1/spaces`,
-      method: http.RequestMethod.GET,
-      accessToken,
-      errorPrefix: 'LIST_SPACES_FAILED',
+    const key: string = SyncService.tokenBucketKey(accessToken);
+    return this.spacesCache.getOrFetch(key, async (): Promise<SpaceItem[]> => {
+      const raw: string = await HttpClient.requestText({
+        url: `${this.serverBaseUrl}${MemoraEndpoints.SPACES}`,
+        method: http.RequestMethod.GET,
+        accessToken,
+        errorPrefix: 'LIST_SPACES_FAILED',
+      });
+      const data: Record<string, Object> = HttpClient.parseJsonObject(raw, 'LIST_SPACES_INVALID_RESPONSE');
+      const rawSpaces: Object | null | undefined = data['spaces'];
+      return Array.isArray(rawSpaces) ? (rawSpaces as SpaceItem[]) : [];
     });
-    const data: Record<string, Object> = HttpClient.parseJsonObject(raw, 'LIST_SPACES_INVALID_RESPONSE');
-    const rawSpaces: Object | null | undefined = data['spaces'];
-    return Array.isArray(rawSpaces) ? (rawSpaces as SpaceItem[]) : [];
   }
 
   async createSpace(accessToken: string, name: string, spaceType: SpaceType): Promise<SpaceItem> {
     const body: CreateSpaceBody = { name, spaceType };
     const raw: string = await HttpClient.requestText({
-      url: `${this.serverBaseUrl}/v1/spaces`,
+      url: `${this.serverBaseUrl}${MemoraEndpoints.SPACES}`,
       method: http.RequestMethod.POST,
       accessToken,
       bodyJson: JSON.stringify(body),
@@ -127,13 +169,14 @@ export class SyncService {
     if (rawSpace === undefined || rawSpace === null) {
       throw new Error('CREATE_SPACE_INVALID_RESPONSE');
     }
+    this.spacesCache.invalidate(SyncService.tokenBucketKey(accessToken));
     return rawSpace as SpaceItem;
   }
 
   async joinSharedSpace(accessToken: string, inviteCode: string): Promise<SpaceItem> {
     const body: JoinSpaceBody = { inviteCode };
     const raw: string = await HttpClient.requestText({
-      url: `${this.serverBaseUrl}/v1/spaces/join`,
+      url: `${this.serverBaseUrl}${MemoraEndpoints.SPACES_JOIN}`,
       method: http.RequestMethod.POST,
       accessToken,
       bodyJson: JSON.stringify(body),
@@ -144,6 +187,7 @@ export class SyncService {
     if (rawSpace === undefined || rawSpace === null) {
       throw new Error('JOIN_SPACE_INVALID_RESPONSE');
     }
+    this.spacesCache.invalidate(SyncService.tokenBucketKey(accessToken));
     return rawSpace as SpaceItem;
   }
 
@@ -156,7 +200,7 @@ export class SyncService {
   ): Promise<MemoryLink> {
     const body: LinkMemoriesBody = { spaceId, fromMemoryId, toMemoryId, relationType };
     const raw: string = await HttpClient.requestText({
-      url: `${this.serverBaseUrl}/v1/links`,
+      url: `${this.serverBaseUrl}${MemoraEndpoints.LINKS}`,
       method: http.RequestMethod.POST,
       accessToken,
       bodyJson: JSON.stringify(body),
@@ -186,7 +230,7 @@ export class SyncService {
       dailyPushCap: AppConfig.DEFAULT_PROACTIVE_PUSH_CAP,
     };
     await HttpClient.requestText({
-      url: `${this.serverBaseUrl}/v1/devices/push-token`,
+      url: `${this.serverBaseUrl}${MemoraEndpoints.DEVICES_PUSH_TOKEN}`,
       method: http.RequestMethod.POST,
       accessToken,
       bodyJson: JSON.stringify(body),
@@ -200,42 +244,54 @@ export class SyncService {
     longitude?: number,
     businessDistrict?: string
   ): Promise<ContextRecommendation[]> {
-    const body: ContextRecommendationsBody = {
+    const cacheKey: string = SyncService.buildRecommendationCacheKey(
+      accessToken,
       latitude,
       longitude,
-      businessDistrict,
-      limit: 3,
-    };
+      businessDistrict
+    );
     try {
-      const raw: string = await HttpClient.requestText({
-        url: `${this.serverBaseUrl}/v1/recommendations/context`,
-        method: http.RequestMethod.POST,
-        accessToken,
-        bodyJson: JSON.stringify(body),
-        errorPrefix: 'FETCH_CONTEXT_RECOMMENDATIONS_FAILED',
-      });
-      const data: Record<string, Object> = HttpClient.parseJsonObject(
-        raw,
-        'FETCH_CONTEXT_RECOMMENDATIONS_INVALID_RESPONSE'
+      return await this.recommendationsCache.getOrFetch(
+        cacheKey,
+        async (): Promise<ContextRecommendation[]> => {
+          const body: ContextRecommendationsBody = {
+            latitude,
+            longitude,
+            businessDistrict,
+            limit: 3,
+          };
+          const raw: string = await HttpClient.requestText({
+            url: `${this.serverBaseUrl}${MemoraEndpoints.RECOMMENDATIONS_CONTEXT}`,
+            method: http.RequestMethod.POST,
+            accessToken,
+            bodyJson: JSON.stringify(body),
+            errorPrefix: 'FETCH_CONTEXT_RECOMMENDATIONS_FAILED',
+          });
+          const data: Record<string, Object> = HttpClient.parseJsonObject(
+            raw,
+            'FETCH_CONTEXT_RECOMMENDATIONS_INVALID_RESPONSE'
+          );
+          const rawListObj: Object | null | undefined = data['recommendations'];
+          const rawList: Array<Record<string, Object>> = Array.isArray(rawListObj)
+            ? (rawListObj as Array<Record<string, Object>>)
+            : [];
+          const out: ContextRecommendation[] = [];
+          for (let i: number = 0; i < rawList.length; i++) {
+            const item: Record<string, Object> = rawList[i];
+            const rec: ContextRecommendation = {
+              id: `cloud_${String(item['memoryId'] ?? i)}`,
+              triggerType: item['triggerType'] === 'geofence' ? 'geofence' : 'deadline',
+              bannerLabel: `${String(item['pushTitle'] ?? '为你想起')} · ${String(item['title'] ?? '')}`,
+              pushTitle: String(item['pushTitle'] ?? '拾忆提醒'),
+              pushBody: String(item['pushBody'] ?? ''),
+              targetMemoryId: String(item['memoryId'] ?? ''),
+              matchedCount: rawList.length,
+            };
+            out.push(rec);
+          }
+          return out;
+        }
       );
-      const rawListObj: Object | null | undefined = data['recommendations'];
-      const rawList: Array<Record<string, Object>> = Array.isArray(rawListObj)
-        ? (rawListObj as Array<Record<string, Object>>)
-        : [];
-      const out: ContextRecommendation[] = [];
-      for (let i: number = 0; i < rawList.length; i++) {
-        const item: Record<string, Object> = rawList[i];
-        out.push({
-          id: `cloud_${String(item['memoryId'] ?? i)}`,
-          triggerType: item['triggerType'] === 'geofence' ? 'geofence' : 'deadline',
-          bannerLabel: `${String(item['pushTitle'] ?? '为你想起')} · ${String(item['title'] ?? '')}`,
-          pushTitle: String(item['pushTitle'] ?? '拾忆提醒'),
-          pushBody: String(item['pushBody'] ?? ''),
-          targetMemoryId: String(item['memoryId'] ?? ''),
-          matchedCount: rawList.length,
-        });
-      }
-      return out;
     } catch (_err) {
       AppLogger.warn('SyncService', 'Failed to fetch cloud context recommendations');
       return [];
@@ -249,7 +305,7 @@ export class SyncService {
     localSandboxPath: string,
     byteSize: number
   ): Promise<void> {
-    if (card.privacy === 'local_only') {
+    if (card.privacy === MemoryPrivacyConst.LOCAL_ONLY) {
       return;
     }
 
@@ -268,40 +324,49 @@ export class SyncService {
       userFields: card.userFields,
     };
     await HttpClient.requestText({
-      url: `${this.serverBaseUrl}/v1/memories`,
+      url: `${this.serverBaseUrl}${MemoraEndpoints.MEMORIES}`,
       method: http.RequestMethod.POST,
       accessToken,
       bodyJson: JSON.stringify(memoryBody),
       errorPrefix: 'UPSERT_MEMORY_FAILED',
     });
 
-    // 2. If a real local image file exists, request short-lived S3 presigned PUT URL & upload directly
+    // 2. If a real local image file exists, request/reuse bounded S3 presigned PUT URL & upload directly
     if (localSandboxPath.length > 0 && byteSize > 0) {
-      const presignBody: PresignUploadBody = {
-        spaceId: cloudSpaceId,
-        mimeType: 'image/jpeg',
-        byteSize,
-        sha256: `mem_${card.memoryId}`,
-        kind: 'original',
-      };
+      const digestKey: string = `mem_${card.memoryId}`;
+      const presignCacheKey: string = `${cloudSpaceId}|${digestKey}|${byteSize}`;
       let presign: PresignUploadResponse | null = null;
       try {
-        const presignRaw: string = await HttpClient.requestText({
-          url: `${this.serverBaseUrl}/v1/assets/presign-upload`,
-          method: http.RequestMethod.POST,
-          accessToken,
-          bodyJson: JSON.stringify(presignBody),
-          errorPrefix: 'PRESIGN_UPLOAD_FAILED',
-        });
-        const presignObj: Record<string, Object> = HttpClient.parseJsonObject(
-          presignRaw,
-          'PRESIGN_UPLOAD_INVALID_RESPONSE'
+        presign = await this.presignUploadCache.getOrFetch(
+          presignCacheKey,
+          async (): Promise<PresignUploadResponse> => {
+            const presignBody: PresignUploadBody = {
+              spaceId: cloudSpaceId,
+              mimeType: 'image/jpeg',
+              byteSize,
+              sha256: digestKey,
+              kind: 'original',
+            };
+            const presignRaw: string = await HttpClient.requestText({
+              url: `${this.serverBaseUrl}${MemoraEndpoints.ASSETS_PRESIGN_UPLOAD}`,
+              method: http.RequestMethod.POST,
+              accessToken,
+              bodyJson: JSON.stringify(presignBody),
+              errorPrefix: 'PRESIGN_UPLOAD_FAILED',
+            });
+            const presignObj: Record<string, Object> = HttpClient.parseJsonObject(
+              presignRaw,
+              'PRESIGN_UPLOAD_INVALID_RESPONSE'
+            );
+            const objectKey: string = String(presignObj['objectKey'] ?? '');
+            const uploadUrl: string = String(presignObj['uploadUrl'] ?? '');
+            if (objectKey.length === 0 || uploadUrl.length === 0) {
+              throw new Error('PRESIGN_UPLOAD_INVALID_RESPONSE');
+            }
+            const slot: PresignUploadResponse = { objectKey, uploadUrl };
+            return slot;
+          }
         );
-        const objectKey: string = String(presignObj['objectKey'] ?? '');
-        const uploadUrl: string = String(presignObj['uploadUrl'] ?? '');
-        if (objectKey.length > 0 && uploadUrl.length > 0) {
-          presign = { objectKey, uploadUrl };
-        }
       } catch (_err) {
         AppLogger.warn('SyncService', 'Presign upload request failed; memory metadata synced without asset');
       }
@@ -315,19 +380,20 @@ export class SyncService {
         const assetBody: RegisterAssetBody = {
           memoryId: card.memoryId,
           spaceId: cloudSpaceId,
-          sha256: `mem_${card.memoryId}`,
+          sha256: digestKey,
           s3OriginalKey: presign.objectKey,
           mimeType: 'image/jpeg',
           byteSize,
           ocrText: card.ocrText,
         };
         await HttpClient.requestText({
-          url: `${this.serverBaseUrl}/v1/assets`,
+          url: `${this.serverBaseUrl}${MemoraEndpoints.ASSETS}`,
           method: http.RequestMethod.POST,
           accessToken,
           bodyJson: JSON.stringify(assetBody),
           errorPrefix: 'REGISTER_ASSET_FAILED',
         });
+        this.presignUploadCache.invalidate(presignCacheKey);
       }
     }
   }

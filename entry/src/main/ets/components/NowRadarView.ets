@@ -2,13 +2,13 @@ import { IBestEmpty } from '@ibestservices/ibest-ui';
 import { MemoryCard } from '../model/MemoraModels';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import { MemoraTheme } from '../theme/MemoraTheme';
-import { MemoryFormatters } from '../utils/MemoryFormatters';
+import { MemoryCardPresentation, MemoryFormatters } from '../utils/MemoryFormatters';
 import { MemoryPhotoImage } from './MemoryPhotoImage';
 
 /**
- * Tab 0: 「此刻」— Proactive Context Radar View ("用户肚子里的蛔虫").
- * Distinct from the 2-column masonry library: surfaces immediately actionable
- * temporary cards (parking/pickup), approaching deadlines, and distance-sorted nearby spots.
+ * Tab 0: 「此刻」— Proactive Context Radar View.
+ * Uses memoized MemoryCardPresentation and caches localized fallback text once
+ * instead of invoking resourceManager.getStringSync per ForEach row.
  */
 @Component
 export struct NowRadarView {
@@ -20,6 +20,30 @@ export struct NowRadarView {
   onOpenDetail: (card: MemoryCard) => void = () => {};
   onQuickAction: (card: MemoryCard, action: string) => void = () => {};
   onRefreshLocation: () => void = () => {};
+
+  private cachedGeofenceLabel: string = '';
+
+  private resolveGeofenceFallback(): string {
+    if (this.cachedGeofenceLabel.length > 0) {
+      return this.cachedGeofenceLabel;
+    }
+    try {
+      const hostCtx = this.getUIContext().getHostContext();
+      if (hostCtx !== undefined && hostCtx !== null) {
+        this.cachedGeofenceLabel = hostCtx.resourceManager.getStringSync($r('app.string.now_geofence').id);
+      }
+    } catch (_err) {
+      this.cachedGeofenceLabel = '围栏已开';
+    }
+    if (this.cachedGeofenceLabel.length === 0) {
+      this.cachedGeofenceLabel = '围栏已开';
+    }
+    return this.cachedGeofenceLabel;
+  }
+
+  private presFor(card: MemoryCard): MemoryCardPresentation {
+    return MemoryFormatters.resolvePresentation(card, this.resolveGeofenceFallback());
+  }
 
   private getTimeGreeting(): Resource {
     const h: number = new Date().getHours();
@@ -37,7 +61,7 @@ export struct NowRadarView {
 
   @Builder
   private CardThumbnail(card: MemoryCard) {
-    if (MemoryFormatters.hasCardPhoto(card)) {
+    if (this.presFor(card).hasPhoto) {
       MemoryPhotoImage({
         card,
         imgWidth: 56,
@@ -46,13 +70,13 @@ export struct NowRadarView {
       })
     } else {
       Column({ space: 2 }) {
-        Text(MemoryFormatters.getCardBadgeTitle(card))
+        Text(this.presFor(card).badgeTitle)
           .fontSize(13.5)
           .fontWeight(FontWeight.Bold)
           .fontColor(card.heroAccentHex)
           .maxLines(1)
-        if (MemoryFormatters.getCardBadgeSub(card).length > 0) {
-          Text(MemoryFormatters.getCardBadgeSub(card))
+        if (this.presFor(card).badgeSub.length > 0) {
+          Text(this.presFor(card).badgeSub)
             .fontSize(MemoraTheme.FONT_CAPTION)
             .fontWeight(FontWeight.Medium)
             .fontColor(card.heroAccentHex)
@@ -70,23 +94,14 @@ export struct NowRadarView {
     }
   }
 
-  private cardContext(card: MemoryCard, isUrgent: boolean): string {
-    const place = card.location?.locationName || card.userNote;
-    if (!isUrgent || card.location?.distanceMeters === undefined) {
-      return place;
-    }
-    const distance = MemoryFormatters.formatDistance(card.location.distanceMeters, '');
-    return place.length > 0 ? `${distance} · ${place}` : distance;
-  }
-
   @Builder
-  private ActionableCardRow(card: MemoryCard, accentTag: ResourceStr, isUrgent: boolean) {
+  private ActionableCardRow(card: MemoryCard, isUrgent: boolean) {
     Row({ space: 12 }) {
       this.CardThumbnail(card)
 
       Column({ space: 4 }) {
         Row({ space: 6 }) {
-          Text(accentTag)
+          Text(isUrgent ? this.presFor(card).radarUrgentTag : this.presFor(card).radarNearbyTag)
             .fontSize(12)
             .fontWeight(FontWeight.Bold)
             .fontColor(isUrgent ? MemoraTheme.CORAL_TEXT : MemoraTheme.MINT_TEXT)
@@ -114,7 +129,7 @@ export struct NowRadarView {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
 
-        Text(this.cardContext(card, isUrgent))
+        Text(isUrgent ? this.presFor(card).radarUrgentContext : this.presFor(card).radarNearbyContext)
           .fontSize(12)
           .fontColor(MemoraTheme.INK_SECONDARY)
           .maxLines(1)
@@ -160,7 +175,7 @@ export struct NowRadarView {
   build() {
     Scroll() {
       Column({ space: 16 }) {
-        // 1. Live Context Radar Hero Card (Carbon Obsidian Theme — immediately distinct from 拾忆!)
+        // 1. Live Context Radar Hero Card
         Column({ space: 12 }) {
           Row({ space: 8 }) {
             Column()
@@ -249,11 +264,7 @@ export struct NowRadarView {
             .width('100%')
 
             ForEach(this.urgentMemories, (card: MemoryCard) => {
-              this.ActionableCardRow(
-                card,
-                card.urgencyBadge ?? (card.lifecycle === 'temp' ? $r('app.string.now_temp') : $r('app.string.now_pending')),
-                true
-              )
+              this.ActionableCardRow(card, true)
             }, (card: MemoryCard) => `now_urg_${card.memoryId}_${card.syncVersion}_${card.location?.distanceMeters}`)
           }
           .width('100%')
@@ -292,11 +303,7 @@ export struct NowRadarView {
             .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
           } else {
             ForEach(this.nearbyMemories, (card: MemoryCard) => {
-              this.ActionableCardRow(
-                card,
-                MemoryFormatters.formatDistance(card.location?.distanceMeters, this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.now_geofence').id)),
-                false
-              )
+              this.ActionableCardRow(card, false)
             }, (card: MemoryCard) => `now_near_${card.memoryId}_${card.syncVersion}_${card.location?.distanceMeters}`)
           }
         }

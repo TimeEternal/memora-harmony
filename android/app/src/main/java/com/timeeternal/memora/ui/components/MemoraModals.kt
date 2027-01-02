@@ -129,6 +129,7 @@ fun RankedRecallModal(
 
             // #1 Hero Match
             val top = recallResult.candidates.first()
+            val topPres = MemoryFormatters.resolvePresentation(top.card)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -141,18 +142,18 @@ fun RankedRecallModal(
                     }
             ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    if (MemoryFormatters.hasCardPhoto(top.card)) {
+                    if (topPres.hasPhoto) {
                         MemoryPhotoImage(card = top.card, modifier = Modifier.fillMaxWidth().height(180.dp))
                     } else {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(156.dp)
-                                .background(parseHexColor(top.card.heroBgHex, MemoraThemeTokens.BgSubtle)),
+                                .background(topPres.bgTopColor),
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(top.card.heroHeadline, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = parseHexColor(top.card.heroAccentHex, MemoraThemeTokens.InkPrimary))
+                            Text(top.card.heroHeadline, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = topPres.accentColor)
                             Text(top.card.heroSubline, fontSize = 12.sp, color = MemoraThemeTokens.InkSecondary)
                         }
                     }
@@ -169,9 +170,9 @@ fun RankedRecallModal(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(top.card.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MemoraThemeTokens.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        if (top.matchSource.isNotEmpty()) {
+                        if (top.accessibleMatchLabel.isNotEmpty()) {
                             Text(
-                                top.matchSource,
+                                top.accessibleMatchLabel,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MemoraThemeTokens.MintText,
@@ -194,6 +195,7 @@ fun RankedRecallModal(
             if (recallResult.candidates.size > 1) {
                 Text("其他可能相关的记忆（按相关度排序）", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = MemoraThemeTokens.InkMuted)
                 recallResult.candidates.drop(1).forEach { cand ->
+                    val candPres = MemoryFormatters.resolvePresentation(cand.card)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -207,18 +209,18 @@ fun RankedRecallModal(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (MemoryFormatters.hasCardPhoto(cand.card)) {
+                        if (candPres.hasPhoto) {
                             MemoryPhotoImage(card = cand.card, cornerRadius = 10.dp, modifier = Modifier.size(50.dp))
                         } else {
                             Box(
                                 modifier = Modifier
                                     .size(50.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(parseHexColor(cand.card.heroBgHex, MemoraThemeTokens.BgSubtle))
+                                    .background(candPres.bgTopColor)
                                     .border(0.5.dp, Color(0x14000000), RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(MemoryFormatters.getCardBadgeTitle(cand.card), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = parseHexColor(cand.card.heroAccentHex, MemoraThemeTokens.InkPrimary))
+                                Text(candPres.badgeTitle, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = candPres.accentColor)
                             }
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -229,9 +231,9 @@ fun RankedRecallModal(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (cand.matchSource.isNotEmpty()) {
+                            if (cand.accessibleMatchLabel.isNotEmpty()) {
                                 Text(
-                                    if (cand.isSemantic) "${cand.matchSource} · 补充" else cand.matchSource,
+                                    cand.accessibleMatchLabel,
                                     fontSize = 11.sp,
                                     color = MemoraThemeTokens.AccentViolet
                                 )

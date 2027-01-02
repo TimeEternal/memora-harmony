@@ -121,8 +121,8 @@ export struct RankedRecallModal {
                   .layoutWeight(1)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
-                if (this.recallResult.candidates[0].matchSource.length > 0) {
-                  Text(this.recallResult.candidates[0].matchSource)
+                if ((this.recallResult.candidates[0].accessibleMatchLabel ?? this.recallResult.candidates[0].matchSource).length > 0) {
+                  Text(this.recallResult.candidates[0].accessibleMatchLabel ?? this.recallResult.candidates[0].matchSource)
                     .fontSize(MemoraTheme.FONT_CAPTION)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(MemoraTheme.ACCENT_MINT)
@@ -243,8 +243,11 @@ export struct RankedRecallModal {
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                     }
-                    if (cand.matchSource.length > 0) {
-                      Text(cand.isSemantic === true ? `${cand.matchSource} · 补充` : cand.matchSource)
+                    if ((cand.accessibleMatchLabel ?? cand.matchSource).length > 0) {
+                      Text(
+                        cand.accessibleMatchLabel ??
+                          (cand.isSemantic === true ? `◈ ${cand.matchSource} · 补充` : cand.matchSource)
+                      )
                         .fontSize(MemoraTheme.FONT_CAPTION)
                         .fontColor(MemoraTheme.ACCENT_VIOLET)
                     }

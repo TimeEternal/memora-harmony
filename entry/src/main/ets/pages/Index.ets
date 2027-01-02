@@ -291,7 +291,9 @@ struct Index {
       );
       this.smartSearchAnswer = smartAns;
       feedList = smartAns !== null
-        ? smartAns.matchedCards
+        ? smartAns.matchedCards.filter((m: MemoryCard) =>
+            repo.matchesFeedFilter(m, 'feed', this.activeFilter, this.selectedSpaceFilterId)
+          )
         : repo.searchMemories(this.searchQuery, 'feed', this.activeFilter, this.selectedSpaceFilterId);
     } else {
       this.smartSearchAnswer = null;
@@ -1476,12 +1478,14 @@ struct Index {
           y: this.computeTabScale(tabIdx),
         })
       if (badgeCount > 0) {
-        Column()
-          .width(6)
-          .height(6)
-          .borderRadius(3)
-          .backgroundColor(MemoraTheme.ACCENT_CORAL)
-          .margin({ bottom: 8 })
+        Text(`${badgeCount}`)
+          .fontSize(10)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(MemoraTheme.INK_ON_DARK)
+          .padding({ left: 4.5, right: 4.5, top: 0.5, bottom: 0.5 })
+          .borderRadius(MemoraTheme.RADIUS_PILL)
+          .backgroundColor(MemoraTheme.CORAL_TEXT)
+          .margin({ left: 2, bottom: 6 })
       }
     }
     .width(TOP_TAB_SLOT_WIDTH)

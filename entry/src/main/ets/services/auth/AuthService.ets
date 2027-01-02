@@ -1,7 +1,13 @@
 import { http } from '@kit.NetworkKit';
 import { AppConfig } from '../../config/AppConfig';
-import { HttpClient } from '../network/HttpClient';
+import {
+  HttpClient,
+  HttpRequestContext,
+  HttpRequestInterceptor,
+  MemoraEndpoints,
+} from '../network/HttpClient';
 import { SecureVaultService } from '../security/SecureVaultService';
+import { SyncService } from '../storage/SyncService';
 
 export interface AuthTokenBundle {
   userId: string;
@@ -29,6 +35,32 @@ interface SmsVerifyBody {
   code: string;
 }
 
+class ServerBearerInterceptor implements HttpRequestInterceptor {
+  readonly id: string = 'memora_server_auth';
+  private readonly serverBaseUrl: string;
+  private readonly tokenProvider: () => string;
+
+  constructor(serverBaseUrl: string, tokenProvider: () => string) {
+    this.serverBaseUrl = serverBaseUrl;
+    this.tokenProvider = tokenProvider;
+  }
+
+  intercept(context: HttpRequestContext): HttpRequestContext {
+    if (this.serverBaseUrl.length === 0 || !context.url.startsWith(this.serverBaseUrl)) {
+      return context;
+    }
+    if (context.headers['X-Memora-Client'] === undefined) {
+      context.headers['X-Memora-Client'] = 'harmonyos';
+    }
+    const explicitToken: string = context.accessToken ?? '';
+    const activeToken: string = explicitToken.length > 0 ? explicitToken : this.tokenProvider();
+    if (activeToken.length > 0) {
+      context.accessToken = activeToken;
+    }
+    return context;
+  }
+}
+
 const VAULT_ACCESS_TOKEN = 'memora_access_token';
 const VAULT_REFRESH_TOKEN = 'memora_refresh_token';
 const VAULT_DEFAULT_SPACE = 'memora_default_space_id';
@@ -49,6 +81,9 @@ export class AuthService {
 
   private constructor(serverBaseUrl: string) {
     this.serverBaseUrl = HttpClient.normalizeBaseUrl(serverBaseUrl);
+    HttpClient.registerInterceptor(
+      new ServerBearerInterceptor(this.serverBaseUrl, (): string => this.accessToken)
+    );
   }
 
   static getInstance(): AuthService {
@@ -109,20 +144,21 @@ export class AuthService {
   async loginWithHuaweiAuthCode(authorizationCode: string): Promise<AuthTokenBundle> {
     const body: HuaweiLoginBody = { authorizationCode };
     const raw: string = await HttpClient.requestText({
-      url: `${this.serverBaseUrl}/v1/auth/huawei`,
+      url: `${this.serverBaseUrl}${MemoraEndpoints.AUTH_HUAWEI}`,
       method: http.RequestMethod.POST,
       bodyJson: JSON.stringify(body),
       errorPrefix: 'HUAWEI_LOGIN_FAILED',
     });
     const bundle: AuthTokenBundle = this.parseAuthBundle(raw, 'HUAWEI_LOGIN_INVALID_RESPONSE');
     await this.persistSession(bundle);
+    SyncService.getInstance().invalidateAllCaches();
     return bundle;
   }
 
   async sendSmsOtp(phoneE164: string): Promise<SmsSendResult> {
     const body: SmsSendBody = { phone: phoneE164 };
     const raw: string = await HttpClient.requestText({
-      url: `${this.serverBaseUrl}/v1/auth/sms/send`,
+      url: `${this.serverBaseUrl}${MemoraEndpoints.AUTH_SMS_SEND}`,
       method: http.RequestMethod.POST,
       bodyJson: JSON.stringify(body),
       errorPrefix: 'SMS_SEND_FAILED',
@@ -140,13 +176,14 @@ export class AuthService {
   async verifySmsOtp(phoneE164: string, code: string): Promise<AuthTokenBundle> {
     const body: SmsVerifyBody = { phone: phoneE164, code };
     const raw: string = await HttpClient.requestText({
-      url: `${this.serverBaseUrl}/v1/auth/sms/verify`,
+      url: `${this.serverBaseUrl}${MemoraEndpoints.AUTH_SMS_VERIFY}`,
       method: http.RequestMethod.POST,
       bodyJson: JSON.stringify(body),
       errorPrefix: 'SMS_VERIFY_FAILED',
     });
     const bundle: AuthTokenBundle = this.parseAuthBundle(raw, 'SMS_VERIFY_INVALID_RESPONSE');
     await this.persistSession(bundle);
+    SyncService.getInstance().invalidateAllCaches();
     return bundle;
   }
 
@@ -154,6 +191,7 @@ export class AuthService {
     this.accessToken = '';
     this.refreshToken = '';
     this.defaultSpaceId = '';
+    SyncService.getInstance().invalidateAllCaches();
     await SecureVaultService.removeSecret(VAULT_ACCESS_TOKEN);
     await SecureVaultService.removeSecret(VAULT_REFRESH_TOKEN);
     await SecureVaultService.removeSecret(VAULT_DEFAULT_SPACE);
@@ -161,7 +199,7 @@ export class AuthService {
 
   async deleteAccount(): Promise<void> {
     await HttpClient.requestText({
-      url: `${this.serverBaseUrl}/v1/account`,
+      url: `${this.serverBaseUrl}${MemoraEndpoints.ACCOUNT}`,
       method: http.RequestMethod.DELETE,
       accessToken: this.accessToken,
       errorPrefix: 'ACCOUNT_DELETE_FAILED',

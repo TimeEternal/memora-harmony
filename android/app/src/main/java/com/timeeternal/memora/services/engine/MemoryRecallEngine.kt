@@ -1,18 +1,41 @@
 package com.timeeternal.memora.services.engine
 
+import androidx.compose.runtime.Immutable
 import com.timeeternal.memora.model.MemoryCard
 import com.timeeternal.memora.model.MemoryCategoryConst
+import com.timeeternal.memora.model.MemoryLifecycleConst
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.roundToInt
 
+enum class RecallMatchKind(val iconPrefix: String) {
+    FILTER("✦"),
+    DEADLINE("⏰"),
+    PARKING("🅿"),
+    CODE_VOUCHER("🔑"),
+    LEXICAL("✦"),
+    PINYIN("拼"),
+    SEMANTIC("◈")
+}
+
+@Immutable
 data class ScoredRecallCandidate(
     val card: MemoryCard,
     val score: Double,
     val matchPercent: Int,
     val matchSource: String,
     val matchedExcerpt: String,
-    val isSemantic: Boolean = false
-)
+    val isSemantic: Boolean = false,
+    val matchKind: RecallMatchKind = if (isSemantic) RecallMatchKind.SEMANTIC else RecallMatchKind.LEXICAL
+) {
+    val accessibleMatchLabel: String
+        get() = when {
+            isSemantic -> "${RecallMatchKind.SEMANTIC.iconPrefix} $matchSource · 补充"
+            matchSource.isEmpty() -> ""
+            else -> "${matchKind.iconPrefix} $matchSource"
+        }
+}
 
+@Immutable
 data class SmartSearchAnswer(
     val headline: String,
     val detail: String,
@@ -22,6 +45,126 @@ data class SmartSearchAnswer(
     val activeFilters: List<String> = emptyList()
 )
 
+/**
+ * Pre-folded search document for a [MemoryCard] at a specific [syncVersion].
+ * Eliminates 5x per-card CJK/Unicode folding & string concatenation on every search keystroke.
+ */
+data class CompiledMemoryDoc(
+    val memoryId: String,
+    val syncVersion: Long,
+    val titleNoteRaw: String,
+    val locationRaw: String,
+    val tagsRaw: String,
+    val ocrRaw: String,
+    val combinedSearchRaw: String,
+    val spaceNameFold: String,
+    val titleNoteFold: String,
+    val locationFold: String,
+    val tagsFold: String,
+    val ocrFold: String,
+    val combinedSearchFold: String
+)
+
+object MemorySearchIndex {
+    private const val MAX_INDEX_ENTRIES = 512
+
+    private val docCache = object : LinkedHashMap<String, CompiledMemoryDoc>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CompiledMemoryDoc>?): Boolean =
+            size > MAX_INDEX_ENTRIES
+    }
+
+    fun compile(card: MemoryCard): CompiledMemoryDoc {
+        synchronized(docCache) {
+            val cached = docCache[card.memoryId]
+            if (cached != null && cached.syncVersion == card.syncVersion) {
+                return cached
+            }
+        }
+
+        val titleNoteRaw = "${card.title} ${card.userNote}".trim()
+        val loc = card.location
+        val locationRaw = "${loc?.locationName.orEmpty()} ${loc?.businessDistrict.orEmpty()} ${loc?.fullAddress.orEmpty()} ${card.spaceName}".trim()
+        val ai = card.aiFields
+        val tagsRaw = buildString {
+            ai?.implicitTags?.takeIf { it.isNotEmpty() }?.joinTo(this, separator = " ")
+            if (!ai?.amountPaid.isNullOrEmpty()) {
+                if (isNotEmpty()) append(' ')
+                append(ai!!.amountPaid)
+            }
+            if (!ai?.pickupOrVoucherCode.isNullOrEmpty()) {
+                if (isNotEmpty()) append(' ')
+                append(ai!!.pickupOrVoucherCode)
+            }
+            if (!ai?.phoneNumber.isNullOrEmpty()) {
+                if (isNotEmpty()) append(' ')
+                append(ai!!.phoneNumber)
+            }
+            if (!card.capturedTimeLabel.isNullOrEmpty()) {
+                if (isNotEmpty()) append(' ')
+                append(card.capturedTimeLabel)
+            }
+        }
+        val ocrRaw = card.ocrText
+        val combinedSearchRaw = "$titleNoteRaw $ocrRaw $locationRaw $tagsRaw".trim()
+
+        val spaceNameFold = TextSearchToolkit.foldTextWithOffsets(card.spaceName).folded
+        val titleNoteFold = TextSearchToolkit.foldTextWithOffsets(titleNoteRaw).folded
+        val locationFold = TextSearchToolkit.foldTextWithOffsets(locationRaw).folded
+        val tagsFold = TextSearchToolkit.foldTextWithOffsets(tagsRaw).folded
+        val ocrFold = TextSearchToolkit.foldTextWithOffsets(ocrRaw).folded
+        val combinedSearchFold = "$titleNoteFold $ocrFold $locationFold $tagsFold".trim()
+
+        val compiled = CompiledMemoryDoc(
+            memoryId = card.memoryId,
+            syncVersion = card.syncVersion,
+            titleNoteRaw = titleNoteRaw,
+            locationRaw = locationRaw,
+            tagsRaw = tagsRaw,
+            ocrRaw = ocrRaw,
+            combinedSearchRaw = combinedSearchRaw,
+            spaceNameFold = spaceNameFold,
+            titleNoteFold = titleNoteFold,
+            locationFold = locationFold,
+            tagsFold = tagsFold,
+            ocrFold = ocrFold,
+            combinedSearchFold = combinedSearchFold
+        )
+        synchronized(docCache) {
+            docCache[card.memoryId] = compiled
+        }
+        return compiled
+    }
+
+    fun evict(memoryId: String) {
+        synchronized(docCache) {
+            docCache.remove(memoryId)
+        }
+    }
+
+    fun clear() {
+        synchronized(docCache) {
+            docCache.clear()
+        }
+    }
+
+    fun size(): Int = synchronized(docCache) { docCache.size }
+}
+
+/**
+ * Pluggable domain intent strategy for high-precision recall scenarios
+ * (deadlines, parking slots, pickup/voucher codes, custom domain cards).
+ */
+interface RecallIntentStrategy {
+    val id: String
+    fun matches(foldedQuery: String): Boolean
+    fun evaluate(
+        pool: List<MemoryCard>,
+        effectiveQuery: String,
+        foldedQuery: String,
+        activeFilters: List<String>
+    ): SmartSearchAnswer?
+}
+
 private data class ScoredCard(
     val card: MemoryCard,
     val score: Double,
@@ -29,7 +172,8 @@ private data class ScoredCard(
     val archivedPenalty: Int,
     val frecency: Double,
     val matchSource: String,
-    val matchedExcerpt: String
+    val matchedExcerpt: String,
+    val matchKind: RecallMatchKind
 )
 
 private val EXPLICIT_SAVE_VERBS = listOf("帮我记", "记一下", "记住", "记下来", "存一下", "保存", "提醒我", "别忘了", "记得", "记个")
@@ -41,9 +185,16 @@ private val EXPLICIT_QUESTIONS = listOf(
 )
 private val PAST_ANCHORS = listOf("上次", "之前", "上个月", "去年", "存的", "收藏的")
 private val NEW_FACT_KEYWORDS = listOf("停在", "很好吃", "太好吃", "明天去", "后天去", "周末去", "周五去", "想去", "想吃")
-private val BARE_RECALL_TERMS = listOf("取件码", "快递码", "停车位", "车位")
+private val BARE_RECALL_TERMS = listOf("取件码", "快递码", "停车位", "车位", "券码")
 private val DEADLINE_KEYWORDS = listOf("到期", "快过", "截止", "预约", "待办", "提醒", "复查")
 private val PARKING_KEYWORDS = listOf("车停", "车位", "停车", "找车")
+private val CODE_VOUCHER_KEYWORDS = listOf("取件码", "快递码", "券码", "核销码")
+private val DEADLINE_CATEGORIES = setOf(
+    MemoryCategoryConst.COUPON,
+    MemoryCategoryConst.NOTICE,
+    MemoryCategoryConst.MEDICAL,
+    MemoryCategoryConst.TICKET
+)
 private val STOP_WORDS = listOf(
     "朋友", "推荐", "那家", "什么", "叫什么", "有哪些", "多少钱", "多少", "在哪", "哪里",
     "时候", "事情", "之前", "我的", "我", "的", "了", "吗", "呢", "？", "?", "，", "。"
@@ -61,16 +212,149 @@ private val SYNONYM_MAP = mapOf(
 )
 private val PICKUP_CODE_REGEX = Regex("\\b\\d{1,3}-\\d{1,3}-\\d{2,5}\\b")
 private val PARKING_SLOT_REGEX = Regex("[bf负][1-4层]?\\s*[-—·]?\\s*[a-z区]?\\s*\\d{2,4}", RegexOption.IGNORE_CASE)
+private val WHITESPACE_REGEX = Regex("\\s+")
 
 /**
  * Natural-language voice intent classifier (SAVE vs ASK) and hybrid recall ranker.
  * 1:1 parity with HarmonyOS MemoryRecallEngine.ets.
  */
 object MemoryRecallEngine {
+    private val customStrategies = CopyOnWriteArrayList<RecallIntentStrategy>()
+
+    private val builtInStrategies: List<RecallIntentStrategy> = listOf(
+        object : RecallIntentStrategy {
+            override val id: String = "deadline"
+            override fun matches(foldedQuery: String): Boolean = containsAny(foldedQuery, DEADLINE_KEYWORDS)
+            override fun evaluate(
+                pool: List<MemoryCard>,
+                effectiveQuery: String,
+                foldedQuery: String,
+                activeFilters: List<String>
+            ): SmartSearchAnswer? {
+                val dueCards = pool.filter {
+                    !it.urgencyBadge.isNullOrEmpty() || it.category in DEADLINE_CATEGORIES
+                }
+                if (dueCards.isEmpty()) return null
+                val titles = dueCards.take(2).joinToString("、") { "《${it.title}》(${it.urgencyBadge ?: "待处理"})" }
+                return SmartSearchAnswer(
+                    headline = "为你找到 ${dueCards.size} 条临近待处理记忆",
+                    detail = "最紧迫的是 $titles，建议优先处理。",
+                    matchedCards = dueCards,
+                    candidates = buildSequentialCandidates(
+                        cards = dueCards,
+                        baseScore = 12.0,
+                        scoreStep = 2.0,
+                        basePct = 96,
+                        pctStep = 9,
+                        minPct = 68,
+                        matchSource = "期限提醒",
+                        matchKind = RecallMatchKind.DEADLINE,
+                        query = effectiveQuery
+                    ),
+                    isHighConfidence = dueCards.size == 1,
+                    activeFilters = activeFilters
+                )
+            }
+        },
+        object : RecallIntentStrategy {
+            override val id: String = "parking"
+            override fun matches(foldedQuery: String): Boolean = containsAny(foldedQuery, PARKING_KEYWORDS)
+            override fun evaluate(
+                pool: List<MemoryCard>,
+                effectiveQuery: String,
+                foldedQuery: String,
+                activeFilters: List<String>
+            ): SmartSearchAnswer? {
+                val parkCards = pool.filter {
+                    it.category == MemoryCategoryConst.PARKING || it.title.contains("车位") || it.userNote.contains("停车")
+                }
+                if (parkCards.isEmpty()) return null
+                val latest = parkCards.first()
+                return SmartSearchAnswer(
+                    headline = "最近停车记录：${latest.title}",
+                    detail = if (latest.location != null) "位于 ${latest.location.locationName} · ${latest.userNote}" else latest.userNote,
+                    matchedCards = parkCards,
+                    candidates = buildSequentialCandidates(
+                        cards = parkCards,
+                        baseScore = 15.0,
+                        scoreStep = 3.0,
+                        basePct = 98,
+                        pctStep = 10,
+                        minPct = 72,
+                        matchSource = "停车定位",
+                        matchKind = RecallMatchKind.PARKING,
+                        query = effectiveQuery
+                    ),
+                    isHighConfidence = true,
+                    activeFilters = activeFilters
+                )
+            }
+        },
+        object : RecallIntentStrategy {
+            override val id: String = "code_voucher"
+            override fun matches(foldedQuery: String): Boolean = containsAny(foldedQuery, CODE_VOUCHER_KEYWORDS)
+            override fun evaluate(
+                pool: List<MemoryCard>,
+                effectiveQuery: String,
+                foldedQuery: String,
+                activeFilters: List<String>
+            ): SmartSearchAnswer? {
+                val wantsVoucher = foldedQuery.contains("券码") || foldedQuery.contains("核销")
+                val codeCards = pool.filter { m ->
+                    val hasCode = !m.aiFields?.pickupOrVoucherCode.isNullOrEmpty()
+                    if (wantsVoucher) {
+                        m.category == MemoryCategoryConst.COUPON || (hasCode && m.category != MemoryCategoryConst.PICKUP)
+                    } else {
+                        m.category == MemoryCategoryConst.PICKUP || hasCode
+                    }
+                }.sortedByDescending { m ->
+                    val exactCategoryBoost = if (wantsVoucher) {
+                        if (m.category == MemoryCategoryConst.COUPON) 1 else 0
+                    } else {
+                        if (m.category == MemoryCategoryConst.PICKUP) 1 else 0
+                    }
+                    exactCategoryBoost * 1_000_000_000L + m.syncVersion
+                }
+                if (codeCards.isEmpty()) return null
+                val primary = codeCards.first()
+                val code = primary.aiFields?.pickupOrVoucherCode
+                val codeSuffix = if (!code.isNullOrEmpty()) "：$code" else ""
+                val placeDetail = primary.location?.locationName?.let { "地点：$it · " }.orEmpty()
+                return SmartSearchAnswer(
+                    headline = "凭证号码（${primary.title}）$codeSuffix",
+                    detail = "$placeDetail${primary.userNote}",
+                    matchedCards = codeCards,
+                    candidates = buildSequentialCandidates(
+                        cards = codeCards,
+                        baseScore = 16.0,
+                        scoreStep = 3.0,
+                        basePct = 98,
+                        pctStep = 9,
+                        minPct = 72,
+                        matchSource = "凭证取件",
+                        matchKind = RecallMatchKind.CODE_VOUCHER,
+                        query = effectiveQuery
+                    ),
+                    isHighConfidence = codeCards.size == 1 || primary.category == MemoryCategoryConst.PICKUP,
+                    activeFilters = activeFilters
+                )
+            }
+        }
+    )
+
+    fun registerStrategy(strategy: RecallIntentStrategy) {
+        customStrategies.removeAll { it.id == strategy.id }
+        customStrategies.add(0, strategy)
+    }
+
+    fun unregisterStrategy(strategyId: String) {
+        customStrategies.removeAll { it.id == strategyId }
+    }
+
     private fun containsAny(text: String, keywords: List<String>): Boolean =
         keywords.any { text.contains(it) }
 
-    private fun buildSequentialCandidates(
+    fun buildSequentialCandidates(
         cards: List<MemoryCard>,
         baseScore: Double,
         scoreStep: Double,
@@ -78,6 +362,7 @@ object MemoryRecallEngine {
         pctStep: Int,
         minPct: Int,
         matchSource: String,
+        matchKind: RecallMatchKind,
         query: String
     ): List<ScoredRecallCandidate> = cards.mapIndexed { i, card ->
         val preview = card.userNote.ifEmpty { card.ocrText }
@@ -87,7 +372,8 @@ object MemoryRecallEngine {
             score = baseScore - i * scoreStep,
             matchPercent = maxOf(minPct, basePct - i * pctStep),
             matchSource = matchSource,
-            matchedExcerpt = excerpt
+            matchedExcerpt = excerpt,
+            matchKind = matchKind
         )
     }
 
@@ -100,13 +386,13 @@ object MemoryRecallEngine {
             TextSearchToolkit.foldTextWithOffsets(parsed.spaceHint).folded
         } else ""
         return allMemories.filter { m ->
-            if (m.lifecycle == "deleted") return@filter false
-            if (m.lifecycle == "archived" && !parsed.includeArchived) return@filter false
+            if (m.lifecycle == MemoryLifecycleConst.DELETED) return@filter false
+            if (m.lifecycle == MemoryLifecycleConst.ARCHIVED && !parsed.includeArchived) return@filter false
             if (parsed.category.isNotEmpty() && m.category != parsed.category) return@filter false
             if (parsed.privacyFilter.isNotEmpty() && m.privacy != parsed.privacyFilter) return@filter false
             if (spaceHintFold.isNotEmpty()) {
-                val spFold = TextSearchToolkit.foldTextWithOffsets(m.spaceName).folded
-                if (!spFold.contains(spaceHintFold)) return@filter false
+                val doc = MemorySearchIndex.compile(m)
+                if (!doc.spaceNameFold.contains(spaceHintFold)) return@filter false
             }
             TextSearchToolkit.matchesTimeWindow(m, parsed.afterMs, parsed.beforeMs, nowMs)
         }
@@ -140,7 +426,7 @@ object MemoryRecallEngine {
         var added = 0
         for (cand in semantic) {
             if (!seen.add(cand.card.memoryId)) continue
-            merged.add(cand.copy(isSemantic = true))
+            merged.add(cand.copy(isSemantic = true, matchKind = RecallMatchKind.SEMANTIC))
             added++
             if (added >= maxExtra) break
         }
@@ -168,7 +454,7 @@ object MemoryRecallEngine {
         // Filter-only query
         if (qFold.isEmpty()) {
             val sortedPool = pool.sortedWith(
-                compareBy<MemoryCard> { if (it.lifecycle == "archived") 1 else 0 }
+                compareBy<MemoryCard> { if (it.lifecycle == MemoryLifecycleConst.ARCHIVED) 1 else 0 }
                     .thenByDescending { frecencyMap?.get(it.memoryId) ?: 0.0 }
                     .thenByDescending { it.syncVersion }
             )
@@ -177,120 +463,86 @@ object MemoryRecallEngine {
                 headline = "按条件筛选到 ${sortedPool.size} 条记忆",
                 detail = if (filterDesc.isNotEmpty()) "已应用：$filterDesc" else "共 ${sortedPool.size} 条相关记忆。",
                 matchedCards = sortedPool,
-                candidates = buildSequentialCandidates(sortedPool, 10.0, 1.0, 92, 5, 60, "筛选命中", ""),
+                candidates = buildSequentialCandidates(
+                    cards = sortedPool,
+                    baseScore = 10.0,
+                    scoreStep = 1.0,
+                    basePct = 92,
+                    pctStep = 5,
+                    minPct = 60,
+                    matchSource = "筛选命中",
+                    matchKind = RecallMatchKind.FILTER,
+                    query = ""
+                ),
                 isHighConfidence = sortedPool.size == 1,
                 activeFilters = parsed.activeFilters
             )
         }
 
-        // Intent A: Deadlines / expiring
-        if (containsAny(qFold, DEADLINE_KEYWORDS)) {
-            val dueCards = pool.filter {
-                !it.urgencyBadge.isNullOrEmpty() ||
-                    it.category in listOf(
-                        MemoryCategoryConst.COUPON,
-                        MemoryCategoryConst.NOTICE,
-                        MemoryCategoryConst.MEDICAL,
-                        MemoryCategoryConst.TICKET
-                    )
+        // Dispatch through registered custom + built-in recall strategies
+        for (strategy in customStrategies) {
+            if (strategy.matches(qFold)) {
+                strategy.evaluate(pool, effectiveQuery, qFold, parsed.activeFilters)?.let { return it }
             }
-            if (dueCards.isNotEmpty()) {
-                val titles = dueCards.take(2).joinToString("、") { "《${it.title}》(${it.urgencyBadge ?: "待处理"})" }
-                return SmartSearchAnswer(
-                    headline = "为你找到 ${dueCards.size} 条临近待处理记忆",
-                    detail = "最紧迫的是 $titles，建议优先处理。",
-                    matchedCards = dueCards,
-                    candidates = buildSequentialCandidates(dueCards, 12.0, 2.0, 96, 9, 68, "期限提醒", effectiveQuery),
-                    isHighConfidence = dueCards.size == 1,
-                    activeFilters = parsed.activeFilters
-                )
+        }
+        for (strategy in builtInStrategies) {
+            if (strategy.matches(qFold)) {
+                strategy.evaluate(pool, effectiveQuery, qFold, parsed.activeFilters)?.let { return it }
             }
         }
 
-        // Intent B: Parking
-        if (containsAny(qFold, PARKING_KEYWORDS)) {
-            val parkCards = pool.filter {
-                it.category == MemoryCategoryConst.PARKING || it.title.contains("车位") || it.userNote.contains("停车")
-            }
-            if (parkCards.isNotEmpty()) {
-                val latest = parkCards.first()
-                return SmartSearchAnswer(
-                    headline = "最近停车记录：${latest.title}",
-                    detail = if (latest.location != null) "位于 ${latest.location.locationName} · ${latest.userNote}" else latest.userNote,
-                    matchedCards = parkCards,
-                    candidates = buildSequentialCandidates(parkCards, 15.0, 3.0, 98, 10, 72, "停车定位", effectiveQuery),
-                    isHighConfidence = true,
-                    activeFilters = parsed.activeFilters
-                )
-            }
-        }
-
-        // Intent C: Tiered OCR-space-tolerant folding + bigrams + synonyms + Pinyin
+        // Fallback: Tiered pre-folded lexical + bigram + synonym + Pinyin ranking
         val finalTerms = expandQueryTerms(qFold)
-        val scored = mutableListOf<ScoredCard>()
+        val scored = ArrayList<ScoredCard>(minOf(pool.size, 16))
 
         for (m in pool) {
-            val titleNoteRaw = "${m.title} ${m.userNote}".trim()
-            val locationRaw = "${m.location?.locationName.orEmpty()} ${m.location?.businessDistrict.orEmpty()} ${m.location?.fullAddress.orEmpty()} ${m.spaceName}".trim()
-            val tagsRaw = listOf(
-                m.aiFields?.implicitTags?.joinToString(" ").orEmpty(),
-                m.aiFields?.amountPaid.orEmpty(),
-                m.aiFields?.pickupOrVoucherCode.orEmpty(),
-                m.aiFields?.phoneNumber.orEmpty(),
-                m.capturedTimeLabel.orEmpty()
-            ).joinToString(" ").trim()
-            val ocrRaw = m.ocrText
-
-            val titleNoteFold = TextSearchToolkit.foldTextWithOffsets(titleNoteRaw).folded
-            val locationFold = TextSearchToolkit.foldTextWithOffsets(locationRaw).folded
-            val tagsFold = TextSearchToolkit.foldTextWithOffsets(tagsRaw).folded
-            val ocrFold = TextSearchToolkit.foldTextWithOffsets(ocrRaw).folded
-
+            val doc = MemorySearchIndex.compile(m)
             var score = 0.0
             var tier = 3
             var matchSource = "图片文字 OCR"
-            var excerptSource = m.userNote.ifEmpty { m.ocrText }
+            var matchKind = RecallMatchKind.LEXICAL
+            var excerptSource = m.userNote.ifEmpty { doc.ocrRaw }
 
             when {
-                titleNoteFold.contains(qFold) -> {
+                doc.titleNoteFold.contains(qFold) -> {
                     score += 24; tier = 0; matchSource = "标题与备注"; excerptSource = m.userNote.ifEmpty { m.title }
                 }
-                locationFold.contains(qFold) -> {
-                    score += 18; tier = 1; matchSource = "位置地点"; excerptSource = locationRaw
+                doc.locationFold.contains(qFold) -> {
+                    score += 18; tier = 1; matchSource = "位置地点"; excerptSource = doc.locationRaw
                 }
-                tagsFold.contains(qFold) -> {
-                    score += 16; tier = 1; matchSource = "标签与凭证"; excerptSource = tagsRaw
+                doc.tagsFold.contains(qFold) -> {
+                    score += 16; tier = 1; matchSource = "标签与凭证"; excerptSource = doc.tagsRaw
                 }
-                ocrFold.contains(qFold) -> {
-                    score += 14; tier = 2; matchSource = "图片文字 OCR"; excerptSource = ocrRaw
+                doc.ocrFold.contains(qFold) -> {
+                    score += 14; tier = 2; matchSource = "图片文字 OCR"; excerptSource = doc.ocrRaw
                 }
             }
 
             for (term in finalTerms) {
                 val weight = if (term.length >= 2) 3.0 else 1.0
                 when {
-                    titleNoteFold.contains(term) -> {
+                    doc.titleNoteFold.contains(term) -> {
                         score += weight * 2
                         if (tier > 0) {
                             tier = 0; matchSource = "标题与备注"; excerptSource = m.userNote.ifEmpty { m.title }
                         }
                     }
-                    locationFold.contains(term) -> {
+                    doc.locationFold.contains(term) -> {
                         score += weight * 1.5
                         if (tier > 1) {
-                            tier = 1; matchSource = "位置地点"; excerptSource = locationRaw
+                            tier = 1; matchSource = "位置地点"; excerptSource = doc.locationRaw
                         }
                     }
-                    tagsFold.contains(term) -> {
+                    doc.tagsFold.contains(term) -> {
                         score += weight * 1.4
                         if (tier > 1) {
-                            tier = 1; matchSource = "标签与凭证"; excerptSource = tagsRaw
+                            tier = 1; matchSource = "标签与凭证"; excerptSource = doc.tagsRaw
                         }
                     }
-                    ocrFold.contains(term) -> {
+                    doc.ocrFold.contains(term) -> {
                         score += weight
                         if (tier > 2) {
-                            tier = 2; matchSource = "图片文字 OCR"; excerptSource = ocrRaw
+                            tier = 2; matchSource = "图片文字 OCR"; excerptSource = doc.ocrRaw
                         }
                     }
                 }
@@ -298,7 +550,7 @@ object MemoryRecallEngine {
 
             if (score == 0.0) {
                 val pyTitle = TextSearchToolkit.matchPinyinQuery(m.title, effectiveQuery)
-                val pyLoc = if (pyTitle.matched) pyTitle else TextSearchToolkit.matchPinyinQuery(locationRaw, effectiveQuery)
+                val pyLoc = if (pyTitle.matched) pyTitle else TextSearchToolkit.matchPinyinQuery(doc.locationRaw, effectiveQuery)
                 val pyNote = if (pyTitle.matched || pyLoc.matched) pyLoc else TextSearchToolkit.matchPinyinQuery(m.userNote, effectiveQuery)
                 if (pyTitle.matched || pyLoc.matched || pyNote.matched) {
                     val rank = when {
@@ -309,9 +561,10 @@ object MemoryRecallEngine {
                     score = maxOf(4.0, (10 - rank * 2).toDouble())
                     tier = if (pyTitle.matched) 0 else 1
                     matchSource = "拼音首字母"
+                    matchKind = RecallMatchKind.PINYIN
                     excerptSource = when {
                         pyTitle.matched -> m.title
-                        pyLoc.matched -> locationRaw
+                        pyLoc.matched -> doc.locationRaw
                         else -> m.userNote
                     }
                 }
@@ -325,10 +578,11 @@ object MemoryRecallEngine {
                         card = m,
                         score = score,
                         tier = tier,
-                        archivedPenalty = if (m.lifecycle == "archived") 1 else 0,
+                        archivedPenalty = if (m.lifecycle == MemoryLifecycleConst.ARCHIVED) 1 else 0,
                         frecency = frec,
                         matchSource = matchSource,
-                        matchedExcerpt = ex.excerpt
+                        matchedExcerpt = ex.excerpt,
+                        matchKind = matchKind
                     )
                 )
             }
@@ -354,7 +608,8 @@ object MemoryRecallEngine {
                 score = s.score,
                 matchPercent = pct,
                 matchSource = s.matchSource,
-                matchedExcerpt = s.matchedExcerpt
+                matchedExcerpt = s.matchedExcerpt,
+                matchKind = s.matchKind
             )
         }
         val isHighConf = scored.size == 1 || (maxScore >= 12.0 && maxScore >= secondScore + 5.0)
@@ -376,21 +631,19 @@ object MemoryRecallEngine {
     private fun expandQueryTerms(qLower: String): List<String> {
         var stripped = qLower
         for (sw in STOP_WORDS) stripped = stripped.replace(sw, " ")
-        val baseTokens = stripped.split(Regex("\\s+")).filter { it.isNotEmpty() }
-        val expanded = mutableListOf<String>()
+        val baseTokens = stripped.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+        val seen = LinkedHashSet<String>(baseTokens.size * 3)
         for (tok in baseTokens) {
-            expanded.add(tok)
+            seen.add(tok)
+            SYNONYM_MAP[tok]?.let { seen.addAll(it) }
             if (tok.length >= 3) {
-                for (j in 0 until tok.length - 1) expanded.add(tok.substring(j, j + 2))
+                for (j in 0 until tok.length - 1) {
+                    val bigram = tok.substring(j, j + 2)
+                    seen.add(bigram)
+                    SYNONYM_MAP[bigram]?.let { seen.addAll(it) }
+                }
             }
         }
-        val finalTerms = mutableListOf<String>()
-        for (term in expanded) {
-            if (term !in finalTerms) finalTerms.add(term)
-            SYNONYM_MAP[term]?.forEach { syn ->
-                if (syn !in finalTerms) finalTerms.add(syn)
-            }
-        }
-        return finalTerms
+        return seen.toList()
     }
 }

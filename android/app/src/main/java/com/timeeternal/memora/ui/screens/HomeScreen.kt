@@ -458,28 +458,21 @@ fun HomeScreen(
         onConsumeShare()
     }
 
-    // Derived view slices
+    // Derived view slices (single-pass recall/filter evaluation without duplicate search scans)
     val smartAnswer = remember(snapshot.version, searchQuery) {
         if (searchQuery.trim().isNotEmpty()) {
             ContextEngineService.smartSearchMemories(searchQuery, snapshot.getNonDeletedMemories(), repo.getFrecencyMap())
         } else null
     }
     val feedMemories = remember(snapshot.version, searchQuery, activeFilter, selectedSpaceFilterId, smartAnswer) {
-        val exact = repo.searchMemories(searchQuery, "feed", activeFilter, selectedSpaceFilterId)
-        if (exact.isNotEmpty() || smartAnswer == null) {
-            exact
-        } else {
+        if (searchQuery.trim().isEmpty()) {
+            repo.searchMemories("", "feed", activeFilter, selectedSpaceFilterId)
+        } else if (smartAnswer != null) {
             smartAnswer.matchedCards.filter { m ->
-                (selectedSpaceFilterId.isEmpty() || m.spaceId == selectedSpaceFilterId) &&
-                    when (activeFilter) {
-                        "nearby" -> m.location?.geofenceEnabled == true
-                        "booking" -> !m.urgencyBadge.isNullOrEmpty()
-                        "dining" -> m.category == "dining"
-                        "pickup" -> m.category == "pickup"
-                        "private" -> m.privacy == "local_only"
-                        else -> true
-                    }
+                repo.matchesFeedFilter(m, "feed", activeFilter, selectedSpaceFilterId)
             }
+        } else {
+            repo.searchMemories(searchQuery, "feed", activeFilter, selectedSpaceFilterId)
         }
     }
     val parsedQuery = remember(searchQuery) { TextSearchToolkit.parseSearchQuery(searchQuery) }
@@ -658,12 +651,18 @@ fun HomeScreen(
                                         color = if (active) MemoraThemeTokens.InkPrimary else MemoraThemeTokens.InkMuted
                                     )
                                     if (idx == 0 && nowUrgent.isNotEmpty()) {
-                                        Box(
+                                        Text(
+                                            text = "${nowUrgent.size}",
+                                            style = MemoraThemeTokens.tabularStyle(
+                                                10.sp,
+                                                MemoraThemeTokens.InkOnDark,
+                                                FontWeight.Bold
+                                            ),
                                             modifier = Modifier
-                                                .padding(start = 2.dp, top = 2.dp)
-                                                .size(6.dp)
+                                                .padding(start = 3.dp)
                                                 .clip(CircleShape)
-                                                .background(MemoraThemeTokens.AccentCoral)
+                                                .background(MemoraThemeTokens.CoralText)
+                                                .padding(horizontal = 4.5.dp, vertical = 0.5.dp)
                                         )
                                     }
                                 }
@@ -945,7 +944,11 @@ fun HomeScreen(
                                         }
                                     }
                                 } else {
-                                    items(feedMemories, key = { it.memoryId }) { card ->
+                                    items(
+                                        items = feedMemories,
+                                        key = { it.memoryId },
+                                        contentType = { it.visualKind }
+                                    ) { card ->
                                         MemoryCardView(
                                             card = card,
                                             onClick = { clicked ->

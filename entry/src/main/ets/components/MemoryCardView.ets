@@ -1,40 +1,28 @@
 import { curves } from '@kit.ArkUI';
-import { MemoryCard } from '../model/MemoraModels';
+import { MemoryCard, MemoryPrivacyConst } from '../model/MemoraModels';
 import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import { MemoraTheme } from '../theme/MemoraTheme';
-import { MemoryFormatters } from '../utils/MemoryFormatters';
+import { MemoryCardPresentation, MemoryFormatters } from '../utils/MemoryFormatters';
 import { MemoryPhotoImage } from './MemoryPhotoImage';
 
 /**
  * Editorial 2-Column Masonry Card Component.
- * Warm gallery framing with soft ambient elevation, frosted glass badges,
- * bottom gradient scrims on photos, and tactile spring press physics.
+ * Consumes memoized MemoryCardPresentation to avoid per-frame string allocation
+ * and pairs color dots with explicit prefix symbols for Deuteranopia accessibility.
  */
 @Component
 export struct MemoryCardView {
   @Prop card: MemoryCard;
   onCardClick: (card: MemoryCard) => void = () => {};
 
-  private resolveEyebrowLabel(): string {
-    if (this.card.privacy === 'local_only') {
-      return 'PRIVATE';
-    }
-    if (this.card.visualKind === 'voucher') {
-      return 'VOUCHER';
-    }
-    if (this.card.visualKind === 'pickup_code') {
-      return 'PICKUP';
-    }
-    if (this.card.visualKind === 'notice_stack') {
-      return 'UPDATE';
-    }
-    return this.card.category.toUpperCase();
+  private pres(): MemoryCardPresentation {
+    return MemoryFormatters.resolvePresentation(this.card);
   }
 
   @Builder
   private NonPhotoHero() {
     Column({ space: 6 }) {
-      Text(this.resolveEyebrowLabel())
+      Text(this.pres().eyebrow)
         .fontSize(MemoraTheme.FONT_CAPTION)
         .fontWeight(FontWeight.Bold)
         .letterSpacing(1.2)
@@ -45,9 +33,7 @@ export struct MemoryCardView {
         .backgroundColor('#14000000')
 
       Text(this.card.heroHeadline)
-        .fontSize(
-          this.card.visualKind === 'voucher' || this.card.visualKind === 'pickup_code' ? 22 : 15.5
-        )
+        .fontSize(this.pres().isProminentCodeHero ? 22 : 15.5)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.card.heroAccentHex)
         .textAlign(TextAlign.Center)
@@ -61,11 +47,11 @@ export struct MemoryCardView {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .width('100%')
-    .height(this.card.heroHeight)
+    .height(this.pres().clampedHeroHeight)
     .padding({
       left: 12,
       right: 12,
-      top: this.card.location !== undefined ? 30 : 14,
+      top: this.pres().locationPill.length > 0 ? 30 : 14,
       bottom: 26,
     })
     .linearGradient({
@@ -79,17 +65,17 @@ export struct MemoryCardView {
   build() {
     Column() {
       Stack({ alignContent: Alignment.TopStart }) {
-        if (MemoryFormatters.hasCardPhoto(this.card)) {
+        if (this.pres().hasPhoto) {
           MemoryPhotoImage({
             card: this.card,
             imgWidth: '100%',
-            imgHeight: this.card.heroHeight,
+            imgHeight: this.pres().clampedHeroHeight,
           })
           // Subtle bottom gradient scrim so overlaid pills stay effortlessly legible
           Column()
             .width('100%')
             .height(54)
-            .position({ x: 0, y: this.card.heroHeight - 54 })
+            .position({ x: 0, y: this.pres().clampedHeroHeight - 54 })
             .linearGradient({
               angle: 180,
               colors: [['#00000000', 0.0], ['#6612131A', 1.0]],
@@ -98,15 +84,11 @@ export struct MemoryCardView {
           this.NonPhotoHero()
         }
 
-        // Corner-aligned overlay pills (prevents overlap on any screen width)
+        // Corner-aligned pre-formatted overlay pills
         Column() {
           Row() {
-            if (this.card.location !== undefined) {
-              Text(
-                this.card.location.distanceMeters !== undefined
-                  ? `${this.card.location.businessDistrict.replace('商圈', '')} ${MemoryFormatters.formatDistance(this.card.location.distanceMeters)}`
-                  : this.card.location.businessDistrict.replace('商圈', '')
-              )
+            if (this.pres().locationPill.length > 0) {
+              Text(this.pres().locationPill)
                 .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(MemoraTheme.INK_ON_DARK)
@@ -122,8 +104,8 @@ export struct MemoryCardView {
           .width('100%')
 
           Row() {
-            if (this.card.urgencyBadge !== undefined) {
-              Text(this.card.urgencyBadge)
+            if (this.pres().urgencyPill.length > 0) {
+              Text(this.pres().urgencyPill)
                 .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(MemoraTheme.INK_ON_DARK)
@@ -135,8 +117,8 @@ export struct MemoryCardView {
 
             Blank()
 
-            if (this.card.relatedMemoryIds !== undefined && this.card.relatedMemoryIds.length > 0) {
-              Text($r('app.string.card_related_count', this.card.relatedMemoryIds.length))
+            if (this.pres().relatedCount > 0) {
+              Text($r('app.string.card_related_count', this.pres().relatedCount))
                 .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(MemoraTheme.INK_ON_DARK)
@@ -144,8 +126,8 @@ export struct MemoryCardView {
                 .borderRadius(MemoraTheme.RADIUS_PILL)
                 .backgroundColor(MemoraTheme.BG_DARK_GLASS)
                 .backgroundBlurStyle(BlurStyle.Thin)
-            } else if (this.card.threadCount > 1) {
-              Text($r('app.string.card_photo_count', this.card.threadCount))
+            } else if (this.pres().threadCount > 1) {
+              Text($r('app.string.card_photo_count', this.pres().threadCount))
                 .fontSize(MemoraTheme.FONT_CAPTION)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(MemoraTheme.INK_ON_DARK)
@@ -159,7 +141,7 @@ export struct MemoryCardView {
           .alignItems(VerticalAlign.Bottom)
         }
         .width('100%')
-        .height(this.card.heroHeight)
+        .height(this.pres().clampedHeroHeight)
         .padding(8)
         .justifyContent(FlexAlign.SpaceBetween)
       }
@@ -177,20 +159,21 @@ export struct MemoryCardView {
           .width('100%')
 
         Row() {
-          Row({ space: 5 }) {
+          Row({ space: 4 }) {
             Column()
-              .width(8)
-              .height(8)
+              .width(7)
+              .height(7)
               .borderRadius(4)
               .backgroundColor(
-                this.card.privacy === 'local_only'
+                this.card.privacy === MemoryPrivacyConst.LOCAL_ONLY
                   ? MemoraTheme.INK_MUTED
                   : (this.card.isSharedSpace ? MemoraTheme.ACCENT_MINT : MemoraTheme.INK_PRIMARY)
               )
-            Text(this.card.privacy === 'local_only' ? $r('app.string.card_local_only') : this.card.spaceName)
+            Text(`${this.pres().spacePrefixSymbol} ${this.pres().spaceDisplayLabel}`)
               .fontSize(MemoraTheme.FONT_CAPTION)
               .fontColor(MemoraTheme.INK_MUTED)
               .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           Blank()
           Text(this.card.updatedAtLabel)

@@ -23,6 +23,32 @@ export type MemoryCategory =
   | 'other';
 export type CardVisualKind = 'photo_food' | 'voucher' | 'photo_desk' | 'notice_stack' | 'pickup_code' | 'private_id';
 
+export class MemoryPrivacyConst {
+  static readonly CLOUD: MemoryPrivacy = 'cloud';
+  static readonly LOCAL_ONLY: MemoryPrivacy = 'local_only';
+}
+
+export class MemoryLifecycleConst {
+  static readonly ACTIVE: MemoryLifecycle = 'active';
+  static readonly ARCHIVED: MemoryLifecycle = 'archived';
+  static readonly TEMP: MemoryLifecycle = 'temp';
+  static readonly DELETED: MemoryLifecycle = 'deleted';
+}
+
+export class SpaceTypeConst {
+  static readonly PERSONAL: SpaceType = 'personal';
+  static readonly SHARED: SpaceType = 'shared';
+}
+
+export class FeedFilterConst {
+  static readonly ALL: string = 'all';
+  static readonly NEARBY: string = 'nearby';
+  static readonly BOOKING: string = 'booking';
+  static readonly DINING: string = 'dining';
+  static readonly PICKUP: string = 'pickup';
+  static readonly PRIVATE: string = 'private';
+}
+
 export interface SpaceItem {
   spaceId: string;
   ownerId: string;

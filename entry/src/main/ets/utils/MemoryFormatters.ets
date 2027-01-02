@@ -1,9 +1,52 @@
-import { LocationContext, MemoryCard } from '../model/MemoraModels';
+import {
+  LocationContext,
+  MemoryCard,
+  MemoryLifecycleConst,
+  MemoryPrivacyConst,
+} from '../model/MemoraModels';
+
+export type CardHeroKind =
+  | 'photo'
+  | 'code_voucher'
+  | 'notice_update'
+  | 'private_vault'
+  | 'editorial_summary';
+
+export interface MemoryCardPresentation {
+  cacheKey: string;
+  heroKind: CardHeroKind;
+  hasPhoto: boolean;
+  clampedHeroHeight: number;
+  eyebrow: string;
+  isProminentCodeHero: boolean;
+  locationPill: string;
+  urgencyPill: string;
+  relatedCount: number;
+  threadCount: number;
+  spacePrefixSymbol: string;
+  spaceDisplayLabel: string;
+  badgeTitle: string;
+  badgeSub: string;
+  radarUrgentTag: string;
+  radarNearbyTag: string;
+  radarUrgentContext: string;
+  radarNearbyContext: string;
+}
+
+const MAX_PRESENTATION_CACHE: number = 256;
 
 /**
- * Pure presentation formatters and predicates shared across cards, radar, stream, modals, and detail views.
+ * Pure presentation formatters and bounded-LRU pre-formatted UI model mapper
+ * shared across cards, radar, stream, modals, and detail views.
  */
 export class MemoryFormatters {
+  private static presentationCache: Map<string, MemoryCardPresentation> =
+    new Map<string, MemoryCardPresentation>();
+
+  static clearCache(): void {
+    MemoryFormatters.presentationCache.clear();
+  }
+
   static formatDistance(meters?: number, fallback: string = ''): string {
     if (meters === undefined) {
       return fallback;
@@ -24,7 +67,7 @@ export class MemoryFormatters {
   }
 
   static getCardBadgeTitle(card: MemoryCard): string {
-    if (card.privacy === 'local_only') {
+    if (card.privacy === MemoryPrivacyConst.LOCAL_ONLY) {
       return '私密';
     }
     if (card.visualKind === 'voucher') {
@@ -52,7 +95,7 @@ export class MemoryFormatters {
   }
 
   static getCardBadgeSub(card: MemoryCard): string {
-    if (card.privacy === 'local_only') {
+    if (card.privacy === MemoryPrivacyConst.LOCAL_ONLY) {
       return '本机';
     }
     if (card.visualKind === 'voucher') {
@@ -102,5 +145,136 @@ export class MemoryFormatters {
       return '手动标注';
     }
     return '智能关联';
+  }
+
+  static resolvePresentation(
+    card: MemoryCard,
+    nearbyFallback: string = '围栏已开'
+  ): MemoryCardPresentation {
+    const dist: number = card.location?.distanceMeters ?? -1;
+    const relCount: number = card.relatedMemoryIds !== undefined ? card.relatedMemoryIds.length : 0;
+    const key: string =
+      `${card.memoryId}|${card.syncVersion}|${dist}|${card.urgencyBadge ?? ''}|${relCount}|${card.threadCount}|${nearbyFallback}`;
+    const cached: MemoryCardPresentation | undefined = MemoryFormatters.presentationCache.get(key);
+    if (cached !== undefined) {
+      MemoryFormatters.presentationCache.delete(key);
+      MemoryFormatters.presentationCache.set(key, cached);
+      return cached;
+    }
+
+    const computed: MemoryCardPresentation = MemoryFormatters.computePresentation(
+      key,
+      card,
+      nearbyFallback
+    );
+    if (MemoryFormatters.presentationCache.size >= MAX_PRESENTATION_CACHE) {
+      const oldest: string | undefined = MemoryFormatters.presentationCache.keys().next().value;
+      if (oldest !== undefined) {
+        MemoryFormatters.presentationCache.delete(oldest);
+      }
+    }
+    MemoryFormatters.presentationCache.set(key, computed);
+    return computed;
+  }
+
+  private static computePresentation(
+    cacheKey: string,
+    card: MemoryCard,
+    nearbyFallback: string
+  ): MemoryCardPresentation {
+    const photo: boolean = MemoryFormatters.hasCardPhoto(card);
+    const isPrivate: boolean = card.privacy === MemoryPrivacyConst.LOCAL_ONLY;
+    const isCodeVoucher: boolean =
+      card.visualKind === 'voucher' || card.visualKind === 'pickup_code';
+
+    let eyebrow: string = card.category.toUpperCase();
+    if (isPrivate) {
+      eyebrow = 'PRIVATE';
+    } else if (card.visualKind === 'voucher') {
+      eyebrow = 'VOUCHER';
+    } else if (card.visualKind === 'pickup_code') {
+      eyebrow = 'PICKUP';
+    } else if (card.visualKind === 'notice_stack') {
+      eyebrow = 'UPDATE';
+    }
+
+    let heroKind: CardHeroKind = 'editorial_summary';
+    if (photo) {
+      heroKind = 'photo';
+    } else if (isPrivate) {
+      heroKind = 'private_vault';
+    } else if (isCodeVoucher) {
+      heroKind = 'code_voucher';
+    } else if (card.visualKind === 'notice_stack') {
+      heroKind = 'notice_update';
+    }
+
+    const clampedHeight: number = Math.max(112, Math.min(220, card.heroHeight));
+    const formattedDist: string =
+      card.location?.distanceMeters !== undefined
+        ? MemoryFormatters.formatDistance(card.location.distanceMeters, '')
+        : '';
+
+    let locationPill: string = '';
+    if (card.location !== undefined) {
+      const shortDistrict: string = card.location.businessDistrict.endsWith('商圈')
+        ? card.location.businessDistrict.slice(0, card.location.businessDistrict.length - 2)
+        : card.location.businessDistrict;
+      const baseLoc: string = shortDistrict.length > 0 ? shortDistrict : card.location.locationName;
+      locationPill = formattedDist.length > 0 ? `📍 ${baseLoc} ${formattedDist}` : `📍 ${baseLoc}`;
+    }
+
+    let urgencyPill: string = '';
+    if (card.urgencyBadge !== undefined && card.urgencyBadge.length > 0) {
+      urgencyPill =
+        card.urgencyBadge.startsWith('⏰') || card.urgencyBadge.startsWith('⚡')
+          ? card.urgencyBadge
+          : `⏰ ${card.urgencyBadge}`;
+    }
+
+    let spacePrefixSymbol: string = '•';
+    let spaceDisplayLabel: string = card.spaceName;
+    if (isPrivate) {
+      spacePrefixSymbol = '🔒';
+      spaceDisplayLabel = '仅存本机';
+    } else if (card.isSharedSpace) {
+      spacePrefixSymbol = '◎';
+    }
+
+    const placeOrNote: string =
+      card.location !== undefined && card.location.locationName.length > 0
+        ? card.location.locationName
+        : card.userNote;
+    const radarUrgentContext: string =
+      formattedDist.length > 0
+        ? (placeOrNote.length > 0 ? `${formattedDist} · ${placeOrNote}` : formattedDist)
+        : placeOrNote;
+    const radarUrgentTag: string =
+      urgencyPill.length > 0
+        ? urgencyPill
+        : (card.lifecycle === MemoryLifecycleConst.TEMP ? '⚡ 临时卡片' : '⏰ 待处理');
+    const radarNearbyTag: string =
+      formattedDist.length > 0 ? `📍 ${formattedDist}` : `📍 ${nearbyFallback}`;
+
+    return {
+      cacheKey,
+      heroKind,
+      hasPhoto: photo,
+      clampedHeroHeight: clampedHeight,
+      eyebrow,
+      isProminentCodeHero: isCodeVoucher,
+      locationPill,
+      urgencyPill,
+      relatedCount: card.relatedMemoryIds !== undefined ? card.relatedMemoryIds.length : 0,
+      threadCount: card.threadCount,
+      spacePrefixSymbol,
+      spaceDisplayLabel,
+      badgeTitle: MemoryFormatters.getCardBadgeTitle(card),
+      badgeSub: MemoryFormatters.getCardBadgeSub(card),
+      radarUrgentTag,
+      radarNearbyTag,
+      radarUrgentContext,
+      radarNearbyContext: placeOrNote,
+    };
   }
 }

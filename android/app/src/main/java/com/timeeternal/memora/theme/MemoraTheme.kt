@@ -99,15 +99,22 @@ object MemoraThemeTokens {
     )
 }
 
+private val parsedHexColorCache = java.util.concurrent.ConcurrentHashMap<String, Color>(32)
+
 fun parseHexColor(hex: String, fallback: Color = MemoraThemeTokens.BgSubtle): Color {
-    val clean = hex.trim().removePrefix("#")
-    return runCatching {
-        when (clean.length) {
-            6 -> Color(("FF$clean").toLong(16))
-            8 -> Color(clean.toLong(16))
-            else -> fallback
-        }
-    }.getOrDefault(fallback)
+    val key = hex.trim()
+    if (key.isEmpty()) return fallback
+    parsedHexColorCache[key]?.let { return it }
+    val clean = key.removePrefix("#")
+    val parsed = when (clean.length) {
+        6 -> clean.toLongOrNull(16)?.let { Color((0xFF000000L or it)) }
+        8 -> clean.toLongOrNull(16)?.let { Color(it) }
+        else -> null
+    } ?: return fallback
+    if (parsedHexColorCache.size < 128) {
+        parsedHexColorCache[key] = parsed
+    }
+    return parsed
 }
 
 private val MemoraLightScheme = lightColorScheme(

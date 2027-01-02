@@ -30,7 +30,7 @@ export struct SharedStreamView {
 
   @Builder
   private SharedCardHero(card: MemoryCard) {
-    if (MemoryFormatters.hasCardPhoto(card)) {
+    if (MemoryFormatters.resolvePresentation(card).hasPhoto) {
       MemoryPhotoImage({
         card,
         imgWidth: '100%',
@@ -86,7 +86,7 @@ export struct SharedStreamView {
                   .height(7)
                   .borderRadius(4)
                   .backgroundColor(MemoraTheme.ACCENT_MINT)
-                Text(`${sp.name} · ${sp.memberCount}人`)
+                Text(`◎ ${sp.name} · ${sp.memberCount}人`)
                   .fontSize(12.5)
                   .fontWeight(this.selectedSharedSpaceId === sp.spaceId ? FontWeight.Bold : FontWeight.Normal)
                   .fontColor(
@@ -226,7 +226,7 @@ export struct SharedStreamView {
 
               if (card.location !== undefined) {
                 Row({ space: 6 }) {
-                  Text(card.location.locationName)
+                  Text(`📍 ${card.location.locationName}`)
                     .fontSize(MemoraTheme.FONT_CAPTION)
                     .fontColor(MemoraTheme.INK_SECONDARY)
                     .padding({ left: 9, right: 9, top: 4, bottom: 4 })

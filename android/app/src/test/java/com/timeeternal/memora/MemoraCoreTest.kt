@@ -1,17 +1,45 @@
 package com.timeeternal.memora
 
+import com.timeeternal.memora.model.CardVisualKindConst
+import com.timeeternal.memora.model.FeedFilterConst
+import com.timeeternal.memora.model.MemoryCard
+import com.timeeternal.memora.model.MemoryCategoryConst
+import com.timeeternal.memora.model.MemoryPrivacyConst
 import com.timeeternal.memora.services.ai.ByokAiService
+import com.timeeternal.memora.services.auth.AuthService
 import com.timeeternal.memora.services.engine.ContextEngineService
 import com.timeeternal.memora.services.engine.MemoryRecallEngine
+import com.timeeternal.memora.services.engine.MemorySearchIndex
+import com.timeeternal.memora.services.engine.RecallIntentStrategy
+import com.timeeternal.memora.services.engine.RecallMatchKind
+import com.timeeternal.memora.services.engine.ScoredRecallCandidate
+import com.timeeternal.memora.services.engine.SmartSearchAnswer
 import com.timeeternal.memora.services.engine.TemporalResolver
 import com.timeeternal.memora.services.engine.TextSearchToolkit
+import com.timeeternal.memora.services.network.ApiTimeoutProfile
+import com.timeeternal.memora.services.network.BoundedSingleFlightCache
+import com.timeeternal.memora.services.network.HttpClient
+import com.timeeternal.memora.services.network.HttpRequestInterceptor
 import com.timeeternal.memora.services.platform.GeoNavigationHelper
 import com.timeeternal.memora.services.storage.LocalMemoryRepository
+import com.timeeternal.memora.services.storage.SyncService
+import com.timeeternal.memora.theme.parseHexColor
+import com.timeeternal.memora.utils.CardHeroModel
+import com.timeeternal.memora.utils.MemoryFormatters
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class MemoraCoreTest {
     @Test
@@ -63,6 +91,7 @@ class MemoraCoreTest {
         assertEquals("ask", MemoryRecallEngine.classifyVoiceIntent("杭州烧烤店叫什么？"))
         assertEquals("ask", MemoryRecallEngine.classifyVoiceIntent("我车停在哪"))
         assertEquals("ask", MemoryRecallEngine.classifyVoiceIntent("快到期的事有哪些"))
+        assertEquals("ask", MemoryRecallEngine.classifyVoiceIntent("券码"))
         assertEquals("save", MemoryRecallEngine.classifyVoiceIntent("记一下车停在 B2-086"))
         assertEquals("save", MemoryRecallEngine.classifyVoiceIntent("海底捞很好吃明天去"))
     }
@@ -101,5 +130,292 @@ class MemoraCoreTest {
         assertNotNull(ans)
         assertTrue(ans!!.matchedCards.isNotEmpty())
         assertEquals("mem_yakiniku", ans.matchedCards.first().memoryId)
+    }
+
+    @Test
+    fun boundedSingleFlightCacheCoalescesConcurrentCallsAndEnforcesLruAndTtl() = runBlocking {
+        val clock = AtomicLong(1_000L)
+        val cache = BoundedSingleFlightCache<String, String>(
+            maxEntries = 2,
+            defaultTtlMs = 5_000L,
+            clockMs = clock::get
+        )
+        val upstreamCalls = AtomicInteger(0)
+
+        // 1. 10 concurrent requests for the same key must coalesce into 1 upstream invocation
+        val results = (1..10).map {
+            async {
+                cache.getOrFetch("presign:mem_1") {
+                    upstreamCalls.incrementAndGet()
+                    delay(25L)
+                    "https://s3.example.com/upload_1"
+                }
+            }
+        }.awaitAll()
+        assertEquals(1, upstreamCalls.get())
+        assertTrue(results.all { it == "https://s3.example.com/upload_1" })
+
+        // 2. Subsequent read before TTL hits cache without calling upstream
+        clock.addAndGet(2_000L)
+        val cachedHit = cache.getOrFetch("presign:mem_1") {
+            upstreamCalls.incrementAndGet()
+            "stale"
+        }
+        assertEquals("https://s3.example.com/upload_1", cachedHit)
+        assertEquals(1, upstreamCalls.get())
+
+        // 3. Advancing past TTL triggers fresh reload
+        clock.addAndGet(4_000L)
+        val refreshed = cache.getOrFetch("presign:mem_1") {
+            upstreamCalls.incrementAndGet()
+            "https://s3.example.com/upload_1_v2"
+        }
+        assertEquals("https://s3.example.com/upload_1_v2", refreshed)
+        assertEquals(2, upstreamCalls.get())
+
+        // 4. Failed loaders must NOT poison cache
+        val failedOnce = runCatching {
+            cache.getOrFetch("presign:error_key") {
+                throw IllegalStateException("NETWORK_DOWN")
+            }
+        }
+        assertTrue(failedOnce.isFailure)
+        val recovered = cache.getOrFetch("presign:error_key") { "recovered_url" }
+        assertEquals("recovered_url", recovered)
+
+        // 5. LRU bound (maxEntries = 2): inserting 3rd key evicts oldest key ("presign:mem_1")
+        cache.getOrFetch("presign:mem_3") { "url_3" }
+        assertEquals(2, cache.size())
+        cache.invalidateWhere { it.endsWith("mem_3") }
+        assertEquals(1, cache.size())
+    }
+
+    @Test
+    fun httpClientReusesTimeoutClientPoolAndExecutesRequestInterceptors() {
+        // Default STANDARD timeout must reuse sharedClient without per-call builder allocation
+        val stdClient = HttpClient.clientForTimeouts(
+            ApiTimeoutProfile.STANDARD.connectSec,
+            ApiTimeoutProfile.STANDARD.readSec
+        )
+        assertSame(HttpClient.sharedClient, stdClient)
+
+        // Derived timeout clients must be pooled and reused across calls
+        val fastA = HttpClient.clientForTimeouts(
+            ApiTimeoutProfile.FAST_REALTIME.connectSec,
+            ApiTimeoutProfile.FAST_REALTIME.readSec
+        )
+        val fastB = HttpClient.clientForTimeouts(
+            ApiTimeoutProfile.FAST_REALTIME.connectSec,
+            ApiTimeoutProfile.FAST_REALTIME.readSec
+        )
+        assertSame(fastA, fastB)
+        assertNotSame(HttpClient.sharedClient, fastA)
+
+        // Request interceptor seam injects auth & trace headers deterministically
+        val interceptor = HttpRequestInterceptor { ctx ->
+            if (ctx.url.startsWith("https://api.memora.test")) {
+                val nextHeaders = LinkedHashMap(ctx.headers)
+                nextHeaders["X-Trace-Suite"] = "unit"
+                ctx.copy(accessToken = ctx.accessToken ?: "auto_bearer_tok", headers = nextHeaders)
+            } else {
+                ctx
+            }
+        }
+        HttpClient.registerInterceptor(interceptor)
+        try {
+            val resolved = HttpClient.resolveRequestContext(
+                url = "https://api.memora.test/v1/spaces",
+                method = "post",
+                accessToken = null,
+                extraHeaders = mapOf("X-Custom" to "1"),
+                hasJsonBody = true
+            )
+            assertEquals("POST", resolved.method)
+            assertEquals("application/json", resolved.headers["Content-Type"])
+            assertEquals("Bearer auto_bearer_tok", resolved.headers["Authorization"])
+            assertEquals("unit", resolved.headers["X-Trace-Suite"])
+            assertEquals("1", resolved.headers["X-Custom"])
+        } finally {
+            HttpClient.unregisterInterceptor(interceptor)
+        }
+    }
+
+    @Test
+    fun syncAndAuthDtoEnvelopesDecodeAndQuantizeGeoCacheKeys() {
+        val spacesJson = """{"spaces":[{"spaceId":"sp_1","ownerId":"u_1","name":"家庭共享","spaceType":"shared","memberCount":3,"inviteCode":"FAM999","syncVersion":9}]}"""
+        val spaces = SyncService.decodeSpaces(spacesJson)
+        assertEquals(1, spaces.size)
+        assertEquals("FAM999", spaces.first().inviteCode)
+
+        val recsJson = """{"recommendations":[{"memoryId":"mem_yakiniku","triggerType":"geofence","pushTitle":"路过西湖","pushBody":"附近有收藏烧肉","title":"湖边炭火烧肉"}]}"""
+        val recs = SyncService.decodeRecommendations(recsJson)
+        assertEquals(1, recs.size)
+        assertEquals("geofence", recs.first().triggerType)
+        assertEquals("路过西湖 · 湖边炭火烧肉", recs.first().bannerLabel)
+
+        assertNotNull(SyncService.decodePresignSlot("""{"objectKey":"s3/key.jpg","uploadUrl":"https://s3/put"}"""))
+        assertNull(SyncService.decodePresignSlot("""{"objectKey":"","uploadUrl":""}"""))
+
+        val bundle = AuthService.decodeAuthBundle(
+            """{"user":{"userId":"u_42","nickname":"拾忆者"},"defaultSpaceId":"space_personal","accessToken":"tok_abc","refreshToken":"ref_xyz"}""",
+            "ERR_AUTH"
+        )
+        assertEquals("u_42", bundle.userId)
+        assertEquals("tok_abc", bundle.accessToken)
+
+        // Sub-20m GPS jitter within the same ~110m grid cell produces identical cache key
+        val keyA = SyncService.buildRecommendationCacheKey("tok_1", 30.25121, 120.16841, "西湖商圈")
+        val keyB = SyncService.buildRecommendationCacheKey("tok_1", 30.25129, 120.16844, "西湖商圈")
+        assertEquals(keyA, keyB)
+    }
+
+    @Test
+    fun memorySearchIndexMemoizesBySyncVersionAndEvictsOnDelete() {
+        MemorySearchIndex.clear()
+        val repo = LocalMemoryRepository.instance
+        val card = repo.getMemoryById("mem_yakiniku")!!
+
+        val doc1 = MemorySearchIndex.compile(card)
+        val doc2 = MemorySearchIndex.compile(card)
+        assertSame(doc1, doc2)
+        assertTrue(doc1.titleNoteFold.contains("炭火烧肉"))
+        assertTrue(doc1.tagsFold.contains("0571-87654321"))
+
+        val bumped = card.copy(title = "湖边炭火烧肉 · VIP包厢", syncVersion = card.syncVersion + 1L)
+        val doc3 = MemorySearchIndex.compile(bumped)
+        assertNotSame(doc1, doc3)
+        assertTrue(doc3.titleNoteFold.contains("vip包厢"))
+
+        val tempSaved = repo.addCapturedMemory(
+            title = "临时测试删除索引",
+            voiceNote = "测试索引淘汰",
+            localOnly = true
+        )
+        MemorySearchIndex.compile(tempSaved)
+        repo.deleteMemory(tempSaved.memoryId)
+        assertNull(repo.getMemories().firstOrNull { it.memoryId == tempSaved.memoryId })
+    }
+
+    @Test
+    fun recallStrategyRegistryResolvesCodeVoucherAndSupportsCustomStrategySeam() {
+        val repo = LocalMemoryRepository.instance
+        val memories = repo.getMemories()
+
+        // Built-in CodeVoucherRecallStrategy answers QUICK_ASK_CHIPS "取件码是多少" with high confidence
+        val pickupAns = MemoryRecallEngine.smartSearchMemories("取件码是多少", memories)
+        assertNotNull(pickupAns)
+        assertEquals("mem_pickup", pickupAns!!.matchedCards.first().memoryId)
+        assertTrue(pickupAns.headline.contains("2-3-184"))
+        assertEquals(RecallMatchKind.CODE_VOUCHER, pickupAns.candidates.first().matchKind)
+        assertTrue(pickupAns.candidates.first().accessibleMatchLabel.startsWith("🔑"))
+
+        // Voucher query prioritizes coupon over pickup code
+        val voucherAns = MemoryRecallEngine.smartSearchMemories("双人餐券码是多少", memories)
+        assertNotNull(voucherAns)
+        assertEquals("mem_voucher", voucherAns!!.matchedCards.first().memoryId)
+        assertTrue(voucherAns.headline.contains("8842-9910"))
+
+        // Semantic candidate merge stamps SEMANTIC matchKind + accessible symbol
+        val semanticExtra = listOf(
+            ScoredRecallCandidate(
+                card = repo.getMemoryById("mem_desk")!!,
+                score = 11.0,
+                matchPercent = 82,
+                matchSource = "AI 语义召回",
+                matchedExcerpt = "胡桃原木书桌"
+            )
+        )
+        val merged = MemoryRecallEngine.mergeRecallCandidates(pickupAns.candidates.take(1), semanticExtra)
+        assertEquals(2, merged.size)
+        assertEquals(RecallMatchKind.SEMANTIC, merged[1].matchKind)
+        assertTrue(merged[1].accessibleMatchLabel.contains("◈"))
+
+        // Custom RecallIntentStrategy seam registration & cleanup
+        val customStrategy = object : RecallIntentStrategy {
+            override val id: String = "test_decor_strategy"
+            override fun matches(foldedQuery: String): Boolean = foldedQuery == "书桌预算策略测试"
+            override fun evaluate(
+                pool: List<MemoryCard>,
+                effectiveQuery: String,
+                foldedQuery: String,
+                activeFilters: List<String>
+            ): SmartSearchAnswer? {
+                val desk = pool.filter { it.memoryId == "mem_desk" }
+                if (desk.isEmpty()) return null
+                return SmartSearchAnswer(
+                    headline = "自定义策略命中：《${desk.first().title}》",
+                    detail = "打9折",
+                    matchedCards = desk,
+                    candidates = MemoryRecallEngine.buildSequentialCandidates(
+                        desk, 20.0, 1.0, 99, 5, 80, "装修专项", RecallMatchKind.LEXICAL, effectiveQuery
+                    ),
+                    isHighConfidence = true,
+                    activeFilters = activeFilters
+                )
+            }
+        }
+        MemoryRecallEngine.registerStrategy(customStrategy)
+        try {
+            val customAns = MemoryRecallEngine.smartSearchMemories("书桌预算策略测试", memories)
+            assertNotNull(customAns)
+            assertEquals("mem_desk", customAns!!.matchedCards.first().memoryId)
+            assertTrue(customAns.headline.startsWith("自定义策略命中"))
+        } finally {
+            MemoryRecallEngine.unregisterStrategy(customStrategy.id)
+        }
+    }
+
+    @Test
+    fun cardPresentationSeamResolvesSealedHeroModelsMemoizesAndSupportsDeuteranopiaLabels() {
+        MemoryFormatters.clearCache()
+        val repo = LocalMemoryRepository.instance
+
+        val photoCard = repo.getMemoryById("mem_yakiniku")!!
+        val voucherCard = repo.getMemoryById("mem_voucher")!!
+        val noticeCard = repo.getMemoryById("mem_notice")!!
+        val privateCard = repo.getMemoryById("mem_idcard")!!
+
+        val photoPres1 = MemoryFormatters.resolvePresentation(photoCard)
+        val photoPres2 = MemoryFormatters.resolvePresentation(photoCard)
+        assertSame(photoPres1, photoPres2)
+        assertTrue(photoPres1.hero is CardHeroModel.Photo)
+        assertEquals("◎", photoPres1.spacePrefixSymbol)
+        assertTrue(photoPres1.locationPill!!.startsWith("📍 西湖"))
+
+        // Distance mutation invalidates presentation cache entry cleanly
+        val movedPhotoCard = photoCard.copy(
+            location = photoCard.location?.copy(distanceMeters = 1250)
+        )
+        val movedPres = MemoryFormatters.resolvePresentation(movedPhotoCard)
+        assertNotSame(photoPres1, movedPres)
+        assertTrue(movedPres.locationPill!!.contains("1.3km"))
+
+        val voucherPres = MemoryFormatters.resolvePresentation(voucherCard)
+        assertTrue(voucherPres.hero is CardHeroModel.CodeVoucher)
+        assertTrue(voucherPres.isProminentCodeHero)
+        assertTrue(voucherPres.urgencyPill!!.startsWith("⏰"))
+
+        val noticePres = MemoryFormatters.resolvePresentation(noticeCard)
+        assertTrue(noticePres.hero is CardHeroModel.NoticeUpdate)
+        assertEquals("2张", noticePres.relationOrThreadPill)
+
+        val privatePres = MemoryFormatters.resolvePresentation(privateCard)
+        assertTrue(privatePres.hero is CardHeroModel.PrivateVault)
+        assertEquals("🔒", privatePres.spacePrefixSymbol)
+        assertEquals("仅存本机", privatePres.spaceDisplayLabel)
+
+        // Hex color cache returns consistent parsed Color
+        val c1 = parseHexColor("#2B1F1B")
+        val c2 = parseHexColor(" #2B1F1B ")
+        assertEquals(c1, c2)
+
+        // Single-source-of-truth feed filter predicate
+        assertTrue(repo.matchesFeedFilter(photoCard, "feed", FeedFilterConst.DINING))
+        assertFalse(repo.matchesFeedFilter(photoCard, "feed", FeedFilterConst.PRIVATE))
+        assertTrue(repo.matchesFeedFilter(privateCard, "feed", FeedFilterConst.PRIVATE))
+        assertFalse(repo.matchesFeedFilter(privateCard, "shared", FeedFilterConst.ALL))
+        assertEquals(CardVisualKindConst.PRIVATE_ID, privateCard.visualKind)
+        assertEquals(MemoryPrivacyConst.LOCAL_ONLY, privateCard.privacy)
+        assertEquals(MemoryCategoryConst.DINING, photoCard.category)
     }
 }

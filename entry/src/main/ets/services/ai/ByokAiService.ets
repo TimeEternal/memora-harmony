@@ -1,6 +1,10 @@
 import { http } from '@kit.NetworkKit';
 import { ByokConfig, ExtractedFields } from '../../model/MemoraModels';
-import { HttpClient } from '../network/HttpClient';
+import {
+  ApiTimeoutProfile,
+  HttpClient,
+  MemoraEndpoints,
+} from '../network/HttpClient';
 
 interface ByokChatMessage {
   role: string;
@@ -129,12 +133,6 @@ const BYOK_SYSTEM_PROMPT =
 
 /**
  * BYOK (Bring Your Own Key) client-side direct AI enhancement service.
- *
- * Privacy & security guarantees:
- * 1. Sensitive screenshots or notes (ID cards, payment codes, OTP SMS) are blocked locally from ANY cloud call.
- * 2. User API keys are stored only in HarmonyOS AssetStoreKit, bound to an HTTPS domain,
- *    never sent to memora-server, never written to logs or export bundles.
- * 3. Optional prototype free channel sends ONLY non-sensitive OCR text + user note to memora-server.
  */
 export class ByokAiService {
   private static instance: ByokAiService | null = null;
@@ -161,9 +159,6 @@ export class ByokAiService {
     }
   }
 
-  /**
-   * Direct HTTPS request from HarmonyOS device to user-configured OpenRouter / OpenAI-compatible API.
-   */
   async enhanceDirectlyWithUserKey(
     config: ByokConfig,
     apiKey: string,
@@ -176,7 +171,7 @@ export class ByokAiService {
     }
     ByokAiService.assertNotSensitive(ocrText, userNote);
 
-    const endpoint: string = `${normalizedBaseUrl}/chat/completions`;
+    const endpoint: string = `${normalizedBaseUrl}${MemoraEndpoints.CHAT_COMPLETIONS}`;
     const systemMsg: ByokChatMessage = { role: 'system', content: BYOK_SYSTEM_PROMPT };
     const userMsg: ByokChatMessage = {
       role: 'user',
@@ -197,8 +192,7 @@ export class ByokAiService {
       extraHeaders,
       bodyJson: JSON.stringify(body),
       errorPrefix: 'BYOK_UPSTREAM_ERROR',
-      connectTimeout: 10000,
-      readTimeout: 25000,
+      timeoutProfile: ApiTimeoutProfile.BYOK_COMPLETION,
     });
 
     const payload: Record<string, Object> = HttpClient.parseJsonObject(rawResp, 'BYOK_INVALID_JSON');
@@ -223,10 +217,6 @@ export class ByokAiService {
     return parsed;
   }
 
-  /**
-   * Prototype optional fallback: calls memora-server free OpenRouter text channel (~z-ai/glm-latest:free).
-   * Never sends raw images; sends only non-sensitive OCR text + user note.
-   */
   async enhanceViaPrototypeFreeChannel(
     serverBaseUrl: string,
     accessToken: string,
@@ -237,13 +227,12 @@ export class ByokAiService {
 
     const body: FreeExtractBody = { ocrText, userNote };
     const raw: string = await HttpClient.requestText({
-      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/ai/free-extract`,
+      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}${MemoraEndpoints.AI_FREE_EXTRACT}`,
       method: http.RequestMethod.POST,
       accessToken,
       bodyJson: JSON.stringify(body),
       errorPrefix: 'FREE_CHANNEL_FAILED',
-      connectTimeout: 10000,
-      readTimeout: 20000,
+      timeoutProfile: ApiTimeoutProfile.STANDARD,
     });
     const data: Record<string, Object> = HttpClient.parseJsonObject(raw, 'FREE_CHANNEL_INVALID_JSON');
     const rawFields: Object | null | undefined = data['fields'];
@@ -253,10 +242,6 @@ export class ByokAiService {
     return rawFields as ExtractedFields;
   }
 
-  /**
-   * Voice-First Motivation Understanding & Auto Web Cover Photo enrichment.
-   * Works even before sign-in so users can just speak ("海底捞很好吃") and get motivation tags + web cover photo.
-   */
   async enrichMotivationViaServer(
     serverBaseUrl: string,
     accessToken: string,
@@ -276,20 +261,16 @@ export class ByokAiService {
       recentMemories,
     };
     const raw: string = await HttpClient.requestText({
-      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/ai/enrich-motivation`,
+      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}${MemoraEndpoints.AI_ENRICH_MOTIVATION}`,
       method: http.RequestMethod.POST,
       accessToken: accessToken.length > 0 ? accessToken : undefined,
       bodyJson: JSON.stringify(body),
       errorPrefix: 'MOTIVATION_ENRICH_FAILED',
-      connectTimeout: 12000,
-      readTimeout: 20000,
+      timeoutProfile: ApiTimeoutProfile.AI_ENRICH,
     });
     return JSON.parse(raw) as MotivationEnrichResponse;
   }
 
-  /**
-   * Upgrade raw street address ("xx区xx弄xx号") to iconic scenic spot / landmark POI via AWS Overpass/Nominatim.
-   */
   async resolveScenicPoiViaServer(
     serverBaseUrl: string,
     latitude: number,
@@ -304,19 +285,15 @@ export class ByokAiService {
       rawDistrict,
     };
     const raw: string = await HttpClient.requestText({
-      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/geo/resolve-poi`,
+      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}${MemoraEndpoints.GEO_RESOLVE_POI}`,
       method: http.RequestMethod.POST,
       bodyJson: JSON.stringify(body),
       errorPrefix: 'RESOLVE_POI_FAILED',
-      connectTimeout: 5000,
-      readTimeout: 7000,
+      timeoutProfile: ApiTimeoutProfile.FAST_REALTIME,
     });
     return JSON.parse(raw) as ResolvedPoiResponse;
   }
 
-  /**
-   * Real AI-powered SAVE vs ASK intent router + semantic memory recall via AWS OpenRouter.
-   */
   async routeVoiceIntentViaServer(
     serverBaseUrl: string,
     voiceText: string,
@@ -324,20 +301,15 @@ export class ByokAiService {
   ): Promise<RouteVoiceIntentResponse> {
     const body: RouteVoiceIntentBody = { voiceText, memories };
     const raw: string = await HttpClient.requestText({
-      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/ai/route-intent`,
+      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}${MemoraEndpoints.AI_ROUTE_INTENT}`,
       method: http.RequestMethod.POST,
       bodyJson: JSON.stringify(body),
       errorPrefix: 'ROUTE_INTENT_FAILED',
-      connectTimeout: 4500,
-      readTimeout: 6500,
+      timeoutProfile: ApiTimeoutProfile.FAST_REALTIME,
     });
     return JSON.parse(raw) as RouteVoiceIntentResponse;
   }
 
-  /**
-   * True Multimodal Photo Vision via AWS 3-provider cascade (ModelScope Qwen3.8-Flash-Next -> Zhipu glm-4v-flash).
-   * Never invoked on sensitive local-only documents (ID cards, OTP SMS, bank cards).
-   */
   async analyzePhotoVisionViaServer(
     serverBaseUrl: string,
     imageBase64: string,
@@ -357,12 +329,11 @@ export class ByokAiService {
       photoTakenLabel,
     };
     const raw: string = await HttpClient.requestText({
-      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}/v1/ai/analyze-photo`,
+      url: `${HttpClient.normalizeBaseUrl(serverBaseUrl)}${MemoraEndpoints.AI_ANALYZE_PHOTO}`,
       method: http.RequestMethod.POST,
       bodyJson: JSON.stringify(body),
       errorPrefix: 'PHOTO_VISION_FAILED',
-      connectTimeout: 8000,
-      readTimeout: 16000,
+      timeoutProfile: ApiTimeoutProfile.PHOTO_VISION,
     });
     return JSON.parse(raw) as PhotoVisionResponse;
   }
