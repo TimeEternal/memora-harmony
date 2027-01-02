@@ -301,20 +301,22 @@ object MemoryRecallEngine {
             ): SmartSearchAnswer? {
                 val wantsVoucher = foldedQuery.contains("券码") || foldedQuery.contains("核销")
                 val codeCards = pool.filter { m ->
+                    if (m.category == MemoryCategoryConst.PARKING) return@filter false
                     val hasCode = !m.aiFields?.pickupOrVoucherCode.isNullOrEmpty()
                     if (wantsVoucher) {
                         m.category == MemoryCategoryConst.COUPON || (hasCode && m.category != MemoryCategoryConst.PICKUP)
                     } else {
                         m.category == MemoryCategoryConst.PICKUP || hasCode
                     }
-                }.sortedByDescending { m ->
-                    val exactCategoryBoost = if (wantsVoucher) {
-                        if (m.category == MemoryCategoryConst.COUPON) 1 else 0
-                    } else {
-                        if (m.category == MemoryCategoryConst.PICKUP) 1 else 0
-                    }
-                    exactCategoryBoost * 1_000_000_000L + m.syncVersion
-                }
+                }.sortedWith(
+                    compareByDescending<MemoryCard> { m ->
+                        if (wantsVoucher) {
+                            if (m.category == MemoryCategoryConst.COUPON) 1 else 0
+                        } else {
+                            if (m.category == MemoryCategoryConst.PICKUP) 1 else 0
+                        }
+                    }.thenByDescending { it.syncVersion }
+                )
                 if (codeCards.isEmpty()) return null
                 val primary = codeCards.first()
                 val code = primary.aiFields?.pickupOrVoucherCode

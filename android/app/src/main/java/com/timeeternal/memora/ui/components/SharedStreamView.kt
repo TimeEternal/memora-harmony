@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.timeeternal.memora.model.MemoryCard
 import com.timeeternal.memora.model.SpaceItem
 import com.timeeternal.memora.theme.MemoraThemeTokens
+import com.timeeternal.memora.utils.CardHeroModel
 import com.timeeternal.memora.utils.MemoryFormatters
 
 @Composable
@@ -207,7 +208,7 @@ private fun SharedStreamCardItem(
     onOpenDetail: (MemoryCard) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
-    val pres = remember(card.memoryId, card.syncVersion) {
+    val pres = remember(card) {
         MemoryFormatters.resolvePresentation(card)
     }
 
@@ -245,10 +246,14 @@ private fun SharedStreamCardItem(
             Text(card.updatedAtLabel, fontSize = 12.sp, color = MemoraThemeTokens.InkMuted)
         }
 
-        if (pres.hasPhoto) {
-            MemoryPhotoImage(card = card, cornerRadius = 12.dp, modifier = Modifier.fillMaxWidth().height(168.dp))
-        } else {
-            Column(
+        when (val hero = pres.hero) {
+            CardHeroModel.Photo -> MemoryPhotoImage(
+                card = card,
+                cornerRadius = 12.dp,
+                modifier = Modifier.fillMaxWidth().height(168.dp)
+            )
+
+            is CardHeroModel.TextHero -> Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(110.dp)
@@ -257,8 +262,8 @@ private fun SharedStreamCardItem(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(card.heroHeadline, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = pres.accentColor)
-                Text(card.heroSubline, fontSize = 12.sp, color = MemoraThemeTokens.InkSecondary)
+                Text(hero.headline, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = pres.accentColor)
+                Text(hero.subline, fontSize = 12.sp, color = MemoraThemeTokens.InkSecondary)
             }
         }
 

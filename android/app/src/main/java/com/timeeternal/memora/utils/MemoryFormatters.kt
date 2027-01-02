@@ -13,8 +13,8 @@ import com.timeeternal.memora.theme.parseHexColor
 import java.util.Locale
 
 /**
- * Sealed hero rendering strategy for memory cards across Masonry Feed, Now Radar,
- * Shared Stream, and Ranked Recall sheets.
+ * Sealed hero rendering model consumed across Masonry Feed, Shared Stream, and Ranked Recall sheets:
+ * distinguishes photo-backed heroes ([Photo]) from structured typography heroes ([TextHero]).
  */
 @Immutable
 sealed interface CardHeroModel {
@@ -22,31 +22,11 @@ sealed interface CardHeroModel {
     data object Photo : CardHeroModel
 
     @Immutable
-    data class CodeVoucher(
+    data class TextHero(
         val eyebrow: String,
         val headline: String,
-        val subline: String
-    ) : CardHeroModel
-
-    @Immutable
-    data class NoticeUpdate(
-        val eyebrow: String,
-        val headline: String,
-        val subline: String
-    ) : CardHeroModel
-
-    @Immutable
-    data class PrivateVault(
-        val eyebrow: String,
-        val headline: String,
-        val subline: String
-    ) : CardHeroModel
-
-    @Immutable
-    data class EditorialSummary(
-        val eyebrow: String,
-        val headline: String,
-        val subline: String
+        val subline: String,
+        val isProminentCode: Boolean
     ) : CardHeroModel
 }
 
@@ -57,14 +37,10 @@ sealed interface CardHeroModel {
  */
 @Immutable
 data class MemoryCardPresentation(
-    val cacheKey: String,
     val hero: CardHeroModel,
-    val hasPhoto: Boolean,
     val clampedHeroHeightDp: Int,
     val accentColor: Color,
     val bgTopColor: Color,
-    val eyebrow: String,
-    val isProminentCodeHero: Boolean,
     val locationPill: String?,
     val urgencyPill: String?,
     val relationOrThreadPill: String?,
@@ -76,7 +52,9 @@ data class MemoryCardPresentation(
     val radarNearbyTag: String,
     val radarUrgentContext: String,
     val radarNearbyContext: String
-)
+) {
+    val hasPhoto: Boolean get() = hero is CardHeroModel.Photo
+}
 
 object MemoryFormatters {
     private const val MAX_CACHE_SIZE = 256
@@ -151,7 +129,7 @@ object MemoryFormatters {
         synchronized(presentationCache) {
             presentationCache[key]?.let { return it }
         }
-        val computed = computePresentation(key, card)
+        val computed = computePresentation(card)
         synchronized(presentationCache) {
             presentationCache[key] = computed
         }
@@ -161,10 +139,10 @@ object MemoryFormatters {
     private fun buildCacheKey(card: MemoryCard): String {
         val dist = card.location?.distanceMeters ?: -1
         val relCount = card.relatedMemoryIds?.size ?: 0
-        return "${card.memoryId}|${card.syncVersion}|$dist|${card.urgencyBadge.orEmpty()}|$relCount|${card.threadCount}"
+        return "${card.memoryId}|${card.syncVersion}|$dist|${card.urgencyBadge.orEmpty()}|$relCount|${card.threadCount}|${card.lifecycle}|${card.privacy}|${card.visualKind}|${card.heroHeadline}"
     }
 
-    private fun computePresentation(cacheKey: String, card: MemoryCard): MemoryCardPresentation {
+    private fun computePresentation(card: MemoryCard): MemoryCardPresentation {
         val photo = hasCardPhoto(card)
         val isPrivate = card.privacy == MemoryPrivacyConst.LOCAL_ONLY
         val isCodeOrVoucher = card.visualKind == CardVisualKindConst.VOUCHER ||
@@ -176,13 +154,15 @@ object MemoryFormatters {
             card.visualKind == CardVisualKindConst.NOTICE_STACK -> "UPDATE"
             else -> card.category.uppercase(Locale.ROOT)
         }
-        val hero = when {
-            photo -> CardHeroModel.Photo
-            isPrivate -> CardHeroModel.PrivateVault(eyebrow, card.heroHeadline, card.heroSubline)
-            isCodeOrVoucher -> CardHeroModel.CodeVoucher(eyebrow, card.heroHeadline, card.heroSubline)
-            card.visualKind == CardVisualKindConst.NOTICE_STACK ->
-                CardHeroModel.NoticeUpdate(eyebrow, card.heroHeadline, card.heroSubline)
-            else -> CardHeroModel.EditorialSummary(eyebrow, card.heroHeadline, card.heroSubline)
+        val hero = if (photo) {
+            CardHeroModel.Photo
+        } else {
+            CardHeroModel.TextHero(
+                eyebrow = eyebrow,
+                headline = card.heroHeadline,
+                subline = card.heroSubline,
+                isProminentCode = isCodeOrVoucher
+            )
         }
 
         val loc = card.location
@@ -204,7 +184,6 @@ object MemoryFormatters {
             else -> null
         }
 
-        // Pair space status color with distinct prefix symbols so Deuteranopia users never rely on dot hue alone
         val (spacePrefixSymbol, spaceDisplayLabel) = when {
             isPrivate -> "🔒" to "仅存本机"
             card.isSharedSpace -> "◎" to card.spaceName
@@ -220,14 +199,10 @@ object MemoryFormatters {
         val radarNearbyTag = if (formattedDist != null) "📍 $formattedDist" else DEFAULT_NEARBY_TAG
 
         return MemoryCardPresentation(
-            cacheKey = cacheKey,
             hero = hero,
-            hasPhoto = photo,
             clampedHeroHeightDp = card.heroHeight.coerceIn(112, 220),
             accentColor = parseHexColor(card.heroAccentHex, MemoraThemeTokens.InkPrimary),
             bgTopColor = parseHexColor(card.heroBgHex, MemoraThemeTokens.BgSubtle),
-            eyebrow = eyebrow,
-            isProminentCodeHero = isCodeOrVoucher,
             locationPill = locationPill,
             urgencyPill = urgencyPill,
             relationOrThreadPill = relationOrThreadPill,

@@ -3,7 +3,7 @@ import { HapticFeedback } from '../services/harmony/HapticFeedback';
 import { ScoredRecallCandidate, SmartSearchAnswer } from '../services/harmony/MemoryRecallEngine';
 import { TextHighlightSegment, TextSearchToolkit } from '../services/harmony/TextSearchToolkit';
 import { MemoraTheme } from '../theme/MemoraTheme';
-import { MemoryFormatters } from '../utils/MemoryFormatters';
+import { MemoryCardPresentation, MemoryFormatters } from '../utils/MemoryFormatters';
 import { MemoryPhotoImage } from './MemoryPhotoImage';
 
 /**
@@ -15,6 +15,32 @@ export struct RankedRecallModal {
   @Prop recallResult: SmartSearchAnswer | null;
   onSelectCard: (card: MemoryCard, peerIds: string[]) => void = () => {};
   onSwitchToSave: (text: string) => void = () => {};
+
+  @Builder
+  private CandidateThumb(card: MemoryCard, pres: MemoryCardPresentation) {
+    if (pres.hasPhoto) {
+      MemoryPhotoImage({
+        card,
+        imgWidth: 50,
+        imgHeight: 50,
+        imgRadius: 10,
+      })
+    } else {
+      Column() {
+        Text(pres.badgeTitle)
+          .fontSize(12)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(card.heroAccentHex)
+      }
+      .width(50)
+      .height(50)
+      .borderRadius(10)
+      .backgroundColor(card.heroBgHex)
+      .border({ width: 0.5, color: '#14000000' })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+    }
+  }
 
   build() {
     Scroll() {
@@ -77,7 +103,7 @@ export struct RankedRecallModal {
           // #1 Top-Scored Large Hero Card
           Column() {
             Stack({ alignContent: Alignment.TopStart }) {
-              if (MemoryFormatters.hasCardPhoto(this.recallResult.candidates[0].card)) {
+              if (MemoryFormatters.resolvePresentation(this.recallResult.candidates[0].card).hasPhoto) {
                 MemoryPhotoImage({
                   card: this.recallResult.candidates[0].card,
                   imgWidth: '100%',
@@ -191,28 +217,7 @@ export struct RankedRecallModal {
 
               ForEach(this.recallResult.candidates.slice(1), (cand: ScoredRecallCandidate) => {
                 Row({ space: 12 }) {
-                  if (MemoryFormatters.hasCardPhoto(cand.card)) {
-                    MemoryPhotoImage({
-                      card: cand.card,
-                      imgWidth: 50,
-                      imgHeight: 50,
-                      imgRadius: 10,
-                    })
-                  } else {
-                    Column() {
-                      Text(MemoryFormatters.getCardBadgeTitle(cand.card))
-                        .fontSize(12)
-                        .fontWeight(FontWeight.Bold)
-                        .fontColor(cand.card.heroAccentHex)
-                    }
-                    .width(50)
-                    .height(50)
-                    .borderRadius(10)
-                    .backgroundColor(cand.card.heroBgHex)
-                    .border({ width: 0.5, color: '#14000000' })
-                    .justifyContent(FlexAlign.Center)
-                    .alignItems(HorizontalAlign.Center)
-                  }
+                  this.CandidateThumb(cand.card, MemoryFormatters.resolvePresentation(cand.card))
 
                   Column({ space: 3 }) {
                     Text(cand.card.title)

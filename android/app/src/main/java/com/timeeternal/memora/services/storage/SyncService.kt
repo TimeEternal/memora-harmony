@@ -174,7 +174,7 @@ class SyncService private constructor(private val serverBaseUrl: String) {
         defaultTtlMs = PRESIGN_UPLOAD_CACHE_TTL_MS
     )
 
-    suspend fun invalidateAllCaches() {
+    fun invalidateAllCaches() {
         spacesCache.clear()
         recommendationsCache.clear()
         presignUploadCache.clear()

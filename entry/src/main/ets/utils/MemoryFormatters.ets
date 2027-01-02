@@ -5,16 +5,7 @@ import {
   MemoryPrivacyConst,
 } from '../model/MemoraModels';
 
-export type CardHeroKind =
-  | 'photo'
-  | 'code_voucher'
-  | 'notice_update'
-  | 'private_vault'
-  | 'editorial_summary';
-
 export interface MemoryCardPresentation {
-  cacheKey: string;
-  heroKind: CardHeroKind;
   hasPhoto: boolean;
   clampedHeroHeight: number;
   eyebrow: string;
@@ -42,9 +33,15 @@ const MAX_PRESENTATION_CACHE: number = 256;
 export class MemoryFormatters {
   private static presentationCache: Map<string, MemoryCardPresentation> =
     new Map<string, MemoryCardPresentation>();
+  private static lastHitKey: string = '';
+  private static lastHitPres: MemoryCardPresentation | null = null;
+  private static mruKey: string = '';
 
   static clearCache(): void {
     MemoryFormatters.presentationCache.clear();
+    MemoryFormatters.lastHitKey = '';
+    MemoryFormatters.lastHitPres = null;
+    MemoryFormatters.mruKey = '';
   }
 
   static formatDistance(meters?: number, fallback: string = ''): string {
@@ -154,16 +151,24 @@ export class MemoryFormatters {
     const dist: number = card.location?.distanceMeters ?? -1;
     const relCount: number = card.relatedMemoryIds !== undefined ? card.relatedMemoryIds.length : 0;
     const key: string =
-      `${card.memoryId}|${card.syncVersion}|${dist}|${card.urgencyBadge ?? ''}|${relCount}|${card.threadCount}|${nearbyFallback}`;
+      `${card.memoryId}|${card.syncVersion}|${dist}|${card.urgencyBadge ?? ''}|${relCount}|${card.threadCount}|${card.lifecycle}|${card.privacy}|${card.visualKind}|${card.heroHeadline}|${nearbyFallback}`;
+    if (key === MemoryFormatters.lastHitKey && MemoryFormatters.lastHitPres !== null) {
+      return MemoryFormatters.lastHitPres;
+    }
+
     const cached: MemoryCardPresentation | undefined = MemoryFormatters.presentationCache.get(key);
     if (cached !== undefined) {
-      MemoryFormatters.presentationCache.delete(key);
-      MemoryFormatters.presentationCache.set(key, cached);
+      if (key !== MemoryFormatters.mruKey) {
+        MemoryFormatters.presentationCache.delete(key);
+        MemoryFormatters.presentationCache.set(key, cached);
+        MemoryFormatters.mruKey = key;
+      }
+      MemoryFormatters.lastHitKey = key;
+      MemoryFormatters.lastHitPres = cached;
       return cached;
     }
 
     const computed: MemoryCardPresentation = MemoryFormatters.computePresentation(
-      key,
       card,
       nearbyFallback
     );
@@ -174,11 +179,13 @@ export class MemoryFormatters {
       }
     }
     MemoryFormatters.presentationCache.set(key, computed);
+    MemoryFormatters.mruKey = key;
+    MemoryFormatters.lastHitKey = key;
+    MemoryFormatters.lastHitPres = computed;
     return computed;
   }
 
   private static computePresentation(
-    cacheKey: string,
     card: MemoryCard,
     nearbyFallback: string
   ): MemoryCardPresentation {
@@ -196,17 +203,6 @@ export class MemoryFormatters {
       eyebrow = 'PICKUP';
     } else if (card.visualKind === 'notice_stack') {
       eyebrow = 'UPDATE';
-    }
-
-    let heroKind: CardHeroKind = 'editorial_summary';
-    if (photo) {
-      heroKind = 'photo';
-    } else if (isPrivate) {
-      heroKind = 'private_vault';
-    } else if (isCodeVoucher) {
-      heroKind = 'code_voucher';
-    } else if (card.visualKind === 'notice_stack') {
-      heroKind = 'notice_update';
     }
 
     const clampedHeight: number = Math.max(112, Math.min(220, card.heroHeight));
@@ -257,8 +253,6 @@ export class MemoryFormatters {
       formattedDist.length > 0 ? `📍 ${formattedDist}` : `📍 ${nearbyFallback}`;
 
     return {
-      cacheKey,
-      heroKind,
       hasPhoto: photo,
       clampedHeroHeight: clampedHeight,
       eyebrow,

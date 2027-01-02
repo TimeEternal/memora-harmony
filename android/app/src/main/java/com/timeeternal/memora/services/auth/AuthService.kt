@@ -147,6 +147,7 @@ class AuthService private constructor(private val serverBaseUrl: String) {
         accessToken = ""
         refreshToken = ""
         defaultSpaceId = ""
+        SyncService.instance.invalidateAllCaches()
         SecureVaultService.removeSecret(VAULT_ACCESS_TOKEN)
         SecureVaultService.removeSecret(VAULT_REFRESH_TOKEN)
         SecureVaultService.removeSecret(VAULT_DEFAULT_SPACE)
@@ -162,6 +163,5 @@ class AuthService private constructor(private val serverBaseUrl: String) {
             )
         }
         signOutLocal()
-        SyncService.instance.invalidateAllCaches()
     }
 }

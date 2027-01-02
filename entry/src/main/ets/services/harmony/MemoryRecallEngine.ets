@@ -312,6 +312,9 @@ class CodeVoucherRecallStrategy implements RecallIntentStrategy {
   ): SmartSearchAnswer | null {
     const wantsVoucher: boolean = foldedQuery.includes('券码') || foldedQuery.includes('核销');
     const codeCards: MemoryCard[] = pool.filter((m: MemoryCard) => {
+      if (m.category === 'parking') {
+        return false;
+      }
       const code: string | undefined = m.aiFields?.pickupOrVoucherCode;
       const hasCode: boolean = code !== undefined && code.length > 0;
       if (wantsVoucher) {

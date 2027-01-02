@@ -256,7 +256,7 @@ private fun ActionableRow(
     onQuickAction: (MemoryCard, String) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
-    val pres = remember(card.memoryId, card.syncVersion, card.location?.distanceMeters, card.urgencyBadge) {
+    val pres = remember(card) {
         MemoryFormatters.resolvePresentation(card)
     }
     val accentTag = if (isUrgent) pres.radarUrgentTag else pres.radarNearbyTag

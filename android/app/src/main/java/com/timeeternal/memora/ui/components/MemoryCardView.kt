@@ -59,13 +59,7 @@ fun MemoryCardView(
         label = "cardScale"
     )
 
-    val pres = remember(
-        card.memoryId,
-        card.syncVersion,
-        card.location?.distanceMeters,
-        card.urgencyBadge,
-        card.threadCount
-    ) {
+    val pres = remember(card) {
         MemoryFormatters.resolvePresentation(card)
     }
     val heroH = pres.clampedHeroHeightDp.dp
@@ -108,35 +102,9 @@ fun MemoryCardView(
                     )
                 }
 
-                is CardHeroModel.CodeVoucher -> NonPhotoHeroSurface(
+                is CardHeroModel.TextHero -> NonPhotoHeroSurface(
                     pres = pres,
-                    eyebrow = hero.eyebrow,
-                    headline = hero.headline,
-                    subline = hero.subline,
-                    hasLocationPill = pres.locationPill != null
-                )
-
-                is CardHeroModel.NoticeUpdate -> NonPhotoHeroSurface(
-                    pres = pres,
-                    eyebrow = hero.eyebrow,
-                    headline = hero.headline,
-                    subline = hero.subline,
-                    hasLocationPill = pres.locationPill != null
-                )
-
-                is CardHeroModel.PrivateVault -> NonPhotoHeroSurface(
-                    pres = pres,
-                    eyebrow = hero.eyebrow,
-                    headline = hero.headline,
-                    subline = hero.subline,
-                    hasLocationPill = pres.locationPill != null
-                )
-
-                is CardHeroModel.EditorialSummary -> NonPhotoHeroSurface(
-                    pres = pres,
-                    eyebrow = hero.eyebrow,
-                    headline = hero.headline,
-                    subline = hero.subline,
+                    hero = hero,
                     hasLocationPill = pres.locationPill != null
                 )
             }
@@ -252,9 +220,7 @@ fun MemoryCardView(
 @Composable
 private fun NonPhotoHeroSurface(
     pres: MemoryCardPresentation,
-    eyebrow: String,
-    headline: String,
-    subline: String,
+    hero: CardHeroModel.TextHero,
     hasLocationPill: Boolean
 ) {
     val heroH = pres.clampedHeroHeightDp.dp
@@ -273,7 +239,7 @@ private fun NonPhotoHeroSurface(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = eyebrow,
+            text = hero.eyebrow,
             style = TextStyle(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -286,9 +252,9 @@ private fun NonPhotoHeroSurface(
                 .padding(horizontal = 8.dp, vertical = 2.5.dp)
         )
         Text(
-            text = headline,
+            text = hero.headline,
             style = MemoraThemeTokens.tabularStyle(
-                fontSize = if (pres.isProminentCodeHero) 22.sp else 15.5.sp,
+                fontSize = if (hero.isProminentCode) 22.sp else 15.5.sp,
                 color = pres.accentColor,
                 fontWeight = FontWeight.Bold
             ),
@@ -296,7 +262,7 @@ private fun NonPhotoHeroSurface(
             maxLines = 2
         )
         Text(
-            text = subline,
+            text = hero.subline,
             fontSize = 12.sp,
             color = MemoraThemeTokens.InkSecondary,
             textAlign = TextAlign.Center,

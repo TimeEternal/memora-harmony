@@ -7,7 +7,7 @@ import { MemoryPhotoImage } from './MemoryPhotoImage';
 
 /**
  * Tab 0: 「此刻」— Proactive Context Radar View.
- * Uses memoized MemoryCardPresentation and caches localized fallback text once
+ * Resolves MemoryCardPresentation once per row and caches localized fallback text once
  * instead of invoking resourceManager.getStringSync per ForEach row.
  */
 @Component
@@ -60,8 +60,8 @@ export struct NowRadarView {
   }
 
   @Builder
-  private CardThumbnail(card: MemoryCard) {
-    if (this.presFor(card).hasPhoto) {
+  private CardThumbnail(card: MemoryCard, pres: MemoryCardPresentation) {
+    if (pres.hasPhoto) {
       MemoryPhotoImage({
         card,
         imgWidth: 56,
@@ -70,13 +70,13 @@ export struct NowRadarView {
       })
     } else {
       Column({ space: 2 }) {
-        Text(this.presFor(card).badgeTitle)
+        Text(pres.badgeTitle)
           .fontSize(13.5)
           .fontWeight(FontWeight.Bold)
           .fontColor(card.heroAccentHex)
           .maxLines(1)
-        if (this.presFor(card).badgeSub.length > 0) {
-          Text(this.presFor(card).badgeSub)
+        if (pres.badgeSub.length > 0) {
+          Text(pres.badgeSub)
             .fontSize(MemoraTheme.FONT_CAPTION)
             .fontWeight(FontWeight.Medium)
             .fontColor(card.heroAccentHex)
@@ -95,13 +95,13 @@ export struct NowRadarView {
   }
 
   @Builder
-  private ActionableCardRow(card: MemoryCard, isUrgent: boolean) {
+  private ActionableCardRow(card: MemoryCard, pres: MemoryCardPresentation, isUrgent: boolean) {
     Row({ space: 12 }) {
-      this.CardThumbnail(card)
+      this.CardThumbnail(card, pres)
 
       Column({ space: 4 }) {
         Row({ space: 6 }) {
-          Text(isUrgent ? this.presFor(card).radarUrgentTag : this.presFor(card).radarNearbyTag)
+          Text(isUrgent ? pres.radarUrgentTag : pres.radarNearbyTag)
             .fontSize(12)
             .fontWeight(FontWeight.Bold)
             .fontColor(isUrgent ? MemoraTheme.CORAL_TEXT : MemoraTheme.MINT_TEXT)
@@ -129,7 +129,7 @@ export struct NowRadarView {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
 
-        Text(isUrgent ? this.presFor(card).radarUrgentContext : this.presFor(card).radarNearbyContext)
+        Text(isUrgent ? pres.radarUrgentContext : pres.radarNearbyContext)
           .fontSize(12)
           .fontColor(MemoraTheme.INK_SECONDARY)
           .maxLines(1)
@@ -264,7 +264,7 @@ export struct NowRadarView {
             .width('100%')
 
             ForEach(this.urgentMemories, (card: MemoryCard) => {
-              this.ActionableCardRow(card, true)
+              this.ActionableCardRow(card, this.presFor(card), true)
             }, (card: MemoryCard) => `now_urg_${card.memoryId}_${card.syncVersion}_${card.location?.distanceMeters}`)
           }
           .width('100%')
@@ -303,7 +303,7 @@ export struct NowRadarView {
             .border({ width: 0.5, color: MemoraTheme.BORDER_HAIRLINE })
           } else {
             ForEach(this.nearbyMemories, (card: MemoryCard) => {
-              this.ActionableCardRow(card, false)
+              this.ActionableCardRow(card, this.presFor(card), false)
             }, (card: MemoryCard) => `now_near_${card.memoryId}_${card.syncVersion}_${card.location?.distanceMeters}`)
           }
         }

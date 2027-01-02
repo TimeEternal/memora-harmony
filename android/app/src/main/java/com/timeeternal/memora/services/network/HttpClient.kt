@@ -2,8 +2,6 @@ package com.timeeternal.memora.services.network
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -71,6 +69,8 @@ fun interface HttpRequestInterceptor {
 /**
  * Deep thread-safe bounded LRU + TTL cache with single-flight coroutine deduplication.
  * - Coalesces N concurrent calls for the same key into 1 upstream network execution.
+ * - Uses non-suspending [synchronized] locking around in-memory map bookkeeping so
+ *   coroutine cancellation during [loader] always cleans up [inFlight] without deadlock.
  * - Never caches thrown exceptions; evicts oldest entries when exceeding [maxEntries].
  */
 class BoundedSingleFlightCache<K : Any, V>(
@@ -80,7 +80,7 @@ class BoundedSingleFlightCache<K : Any, V>(
 ) {
     private data class CacheEntry<V>(val value: V, val expiresAtMs: Long)
 
-    private val mutex = Mutex()
+    private val lock = Any()
     private val store = object : LinkedHashMap<K, CacheEntry<V>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, CacheEntry<V>>?): Boolean =
             size > maxEntries
@@ -95,7 +95,7 @@ class BoundedSingleFlightCache<K : Any, V>(
         var existingDeferred: CompletableDeferred<V>? = null
         var ownedDeferred: CompletableDeferred<V>? = null
 
-        mutex.withLock {
+        synchronized(lock) {
             val now = clockMs()
             val cached = store[key]
             if (cached != null) {
@@ -119,7 +119,7 @@ class BoundedSingleFlightCache<K : Any, V>(
         val deferred = ownedDeferred!!
         return try {
             val loaded = loader()
-            mutex.withLock {
+            synchronized(lock) {
                 if (ttlMs > 0L) {
                     store[key] = CacheEntry(loaded, clockMs() + ttlMs)
                 }
@@ -128,7 +128,7 @@ class BoundedSingleFlightCache<K : Any, V>(
             deferred.complete(loaded)
             loaded
         } catch (t: Throwable) {
-            mutex.withLock {
+            synchronized(lock) {
                 inFlight.remove(key)
             }
             deferred.completeExceptionally(t)
@@ -136,30 +136,19 @@ class BoundedSingleFlightCache<K : Any, V>(
         }
     }
 
-    suspend fun invalidate(key: K) {
-        mutex.withLock {
+    fun invalidate(key: K) {
+        synchronized(lock) {
             store.remove(key)
         }
     }
 
-    suspend fun invalidateWhere(predicate: (K) -> Boolean) {
-        mutex.withLock {
-            val iter = store.keys.iterator()
-            while (iter.hasNext()) {
-                if (predicate(iter.next())) {
-                    iter.remove()
-                }
-            }
-        }
-    }
-
-    suspend fun clear() {
-        mutex.withLock {
+    fun clear() {
+        synchronized(lock) {
             store.clear()
         }
     }
 
-    suspend fun size(): Int = mutex.withLock { store.size }
+    fun size(): Int = synchronized(lock) { store.size }
 }
 
 object HttpClient {

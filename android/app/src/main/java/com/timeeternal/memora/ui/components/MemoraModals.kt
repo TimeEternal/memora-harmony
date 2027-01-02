@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,7 +42,7 @@ import com.timeeternal.memora.model.MemoryCard
 import com.timeeternal.memora.services.engine.SmartSearchAnswer
 import com.timeeternal.memora.services.engine.TextSearchToolkit
 import com.timeeternal.memora.theme.MemoraThemeTokens
-import com.timeeternal.memora.theme.parseHexColor
+import com.timeeternal.memora.utils.CardHeroModel
 import com.timeeternal.memora.utils.MemoryFormatters
 
 fun buildHighlightedText(text: String, query: String, baseColor: Color): AnnotatedString {
@@ -129,7 +130,7 @@ fun RankedRecallModal(
 
             // #1 Hero Match
             val top = recallResult.candidates.first()
-            val topPres = MemoryFormatters.resolvePresentation(top.card)
+            val topPres = remember(top.card) { MemoryFormatters.resolvePresentation(top.card) }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -142,10 +143,13 @@ fun RankedRecallModal(
                     }
             ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    if (topPres.hasPhoto) {
-                        MemoryPhotoImage(card = top.card, modifier = Modifier.fillMaxWidth().height(180.dp))
-                    } else {
-                        Column(
+                    when (val hero = topPres.hero) {
+                        CardHeroModel.Photo -> MemoryPhotoImage(
+                            card = top.card,
+                            modifier = Modifier.fillMaxWidth().height(180.dp)
+                        )
+
+                        is CardHeroModel.TextHero -> Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(156.dp)
@@ -153,8 +157,8 @@ fun RankedRecallModal(
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(top.card.heroHeadline, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = topPres.accentColor)
-                            Text(top.card.heroSubline, fontSize = 12.sp, color = MemoraThemeTokens.InkSecondary)
+                            Text(hero.headline, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = topPres.accentColor)
+                            Text(hero.subline, fontSize = 12.sp, color = MemoraThemeTokens.InkSecondary)
                         }
                     }
                     Text(
@@ -195,7 +199,7 @@ fun RankedRecallModal(
             if (recallResult.candidates.size > 1) {
                 Text("其他可能相关的记忆（按相关度排序）", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = MemoraThemeTokens.InkMuted)
                 recallResult.candidates.drop(1).forEach { cand ->
-                    val candPres = MemoryFormatters.resolvePresentation(cand.card)
+                    val candPres = remember(cand.card) { MemoryFormatters.resolvePresentation(cand.card) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

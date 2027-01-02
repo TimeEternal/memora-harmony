@@ -1,6 +1,7 @@
 package com.timeeternal.memora
 
 import com.timeeternal.memora.model.CardVisualKindConst
+import com.timeeternal.memora.model.ExtractedFields
 import com.timeeternal.memora.model.FeedFilterConst
 import com.timeeternal.memora.model.MemoryCard
 import com.timeeternal.memora.model.MemoryCategoryConst
@@ -26,9 +27,13 @@ import com.timeeternal.memora.services.storage.SyncService
 import com.timeeternal.memora.theme.parseHexColor
 import com.timeeternal.memora.utils.CardHeroModel
 import com.timeeternal.memora.utils.MemoryFormatters
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -133,7 +138,7 @@ class MemoraCoreTest {
     }
 
     @Test
-    fun boundedSingleFlightCacheCoalescesConcurrentCallsAndEnforcesLruAndTtl() = runBlocking {
+    fun boundedSingleFlightCacheCoalescesConcurrentCallsHandlesCancellationAndEnforcesLru() = runBlocking {
         val clock = AtomicLong(1_000L)
         val cache = BoundedSingleFlightCache<String, String>(
             maxEntries = 2,
@@ -183,23 +188,37 @@ class MemoraCoreTest {
         val recovered = cache.getOrFetch("presign:error_key") { "recovered_url" }
         assertEquals("recovered_url", recovered)
 
-        // 5. LRU bound (maxEntries = 2): inserting 3rd key evicts oldest key ("presign:mem_1")
+        // 5. Coroutine cancellation during in-flight loader must clean up inFlight without wedging future callers
+        val startedGate = CompletableDeferred<Unit>()
+        val cancelledJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            cache.getOrFetch("presign:cancel_key") {
+                startedGate.complete(Unit)
+                delay(10_000L)
+                "never_reached"
+            }
+        }
+        startedGate.await()
+        cancelledJob.cancelAndJoin()
+        val afterCancel = cache.getOrFetch("presign:cancel_key") { "clean_after_cancel" }
+        assertEquals("clean_after_cancel", afterCancel)
+
+        // 6. LRU bound (maxEntries = 2) + explicit invalidate + non-suspending SyncService/AuthService cache reset
         cache.getOrFetch("presign:mem_3") { "url_3" }
         assertEquals(2, cache.size())
-        cache.invalidateWhere { it.endsWith("mem_3") }
+        cache.invalidate("presign:mem_3")
         assertEquals(1, cache.size())
+        AuthService.instance.signOutLocal()
+        SyncService.instance.invalidateAllCaches()
     }
 
     @Test
     fun httpClientReusesTimeoutClientPoolAndExecutesRequestInterceptors() {
-        // Default STANDARD timeout must reuse sharedClient without per-call builder allocation
         val stdClient = HttpClient.clientForTimeouts(
             ApiTimeoutProfile.STANDARD.connectSec,
             ApiTimeoutProfile.STANDARD.readSec
         )
         assertSame(HttpClient.sharedClient, stdClient)
 
-        // Derived timeout clients must be pooled and reused across calls
         val fastA = HttpClient.clientForTimeouts(
             ApiTimeoutProfile.FAST_REALTIME.connectSec,
             ApiTimeoutProfile.FAST_REALTIME.readSec
@@ -211,7 +230,6 @@ class MemoraCoreTest {
         assertSame(fastA, fastB)
         assertNotSame(HttpClient.sharedClient, fastA)
 
-        // Request interceptor seam injects auth & trace headers deterministically
         val interceptor = HttpRequestInterceptor { ctx ->
             if (ctx.url.startsWith("https://api.memora.test")) {
                 val nextHeaders = LinkedHashMap(ctx.headers)
@@ -263,7 +281,6 @@ class MemoraCoreTest {
         assertEquals("u_42", bundle.userId)
         assertEquals("tok_abc", bundle.accessToken)
 
-        // Sub-20m GPS jitter within the same ~110m grid cell produces identical cache key
         val keyA = SyncService.buildRecommendationCacheKey("tok_1", 30.25121, 120.16841, "西湖商圈")
         val keyB = SyncService.buildRecommendationCacheKey("tok_1", 30.25129, 120.16844, "西湖商圈")
         assertEquals(keyA, keyB)
@@ -297,25 +314,44 @@ class MemoraCoreTest {
     }
 
     @Test
-    fun recallStrategyRegistryResolvesCodeVoucherAndSupportsCustomStrategySeam() {
+    fun recallStrategyRegistryExcludesParkingSlotsAndHandlesEpochMsSyncVersions() {
         val repo = LocalMemoryRepository.instance
-        val memories = repo.getMemories()
+        val baseMemories = repo.getMemories()
 
-        // Built-in CodeVoucherRecallStrategy answers QUICK_ASK_CHIPS "取件码是多少" with high confidence
-        val pickupAns = MemoryRecallEngine.smartSearchMemories("取件码是多少", memories)
+        // Inject runtime epoch-ms (~1.8e12) parking card with B2-086 in pickupOrVoucherCode
+        // and runtime epoch-ms updated voucher card alongside seeded mem_pickup (syncVersion = 14)
+        val epochParkingCard = MemoryCard(
+            memoryId = "mem_runtime_parking",
+            spaceId = "space_personal",
+            spaceName = "我的拾忆",
+            category = MemoryCategoryConst.PARKING,
+            title = "湖滨银泰停车位 B2-086",
+            userNote = "电梯口旁边",
+            aiFields = ExtractedFields(pickupOrVoucherCode = "B2-086"),
+            syncVersion = 1_800_000_000_900L
+        )
+        val epochVoucherCard = repo.getMemoryById("mem_voucher")!!.copy(
+            syncVersion = 1_800_000_000_500L
+        )
+        val pool = baseMemories.map { if (it.memoryId == "mem_voucher") epochVoucherCard else it } + epochParkingCard
+
+        // 1. Pickup query MUST rank category==PICKUP (syncVersion=14) above epoch-ms coupon and MUST exclude parking
+        val pickupAns = MemoryRecallEngine.smartSearchMemories("取件码是多少", pool)
         assertNotNull(pickupAns)
         assertEquals("mem_pickup", pickupAns!!.matchedCards.first().memoryId)
         assertTrue(pickupAns.headline.contains("2-3-184"))
+        assertFalse(pickupAns.matchedCards.any { it.category == MemoryCategoryConst.PARKING })
         assertEquals(RecallMatchKind.CODE_VOUCHER, pickupAns.candidates.first().matchKind)
         assertTrue(pickupAns.candidates.first().accessibleMatchLabel.startsWith("🔑"))
 
-        // Voucher query prioritizes coupon over pickup code
-        val voucherAns = MemoryRecallEngine.smartSearchMemories("双人餐券码是多少", memories)
+        // 2. Voucher query MUST rank coupon first and MUST exclude parking slot B2-086
+        val voucherAns = MemoryRecallEngine.smartSearchMemories("双人餐券码是多少", pool)
         assertNotNull(voucherAns)
         assertEquals("mem_voucher", voucherAns!!.matchedCards.first().memoryId)
         assertTrue(voucherAns.headline.contains("8842-9910"))
+        assertFalse(voucherAns.matchedCards.any { it.category == MemoryCategoryConst.PARKING })
 
-        // Semantic candidate merge stamps SEMANTIC matchKind + accessible symbol
+        // 3. Semantic candidate merge stamps SEMANTIC matchKind + accessible symbol
         val semanticExtra = listOf(
             ScoredRecallCandidate(
                 card = repo.getMemoryById("mem_desk")!!,
@@ -330,7 +366,7 @@ class MemoraCoreTest {
         assertEquals(RecallMatchKind.SEMANTIC, merged[1].matchKind)
         assertTrue(merged[1].accessibleMatchLabel.contains("◈"))
 
-        // Custom RecallIntentStrategy seam registration & cleanup
+        // 4. Custom RecallIntentStrategy seam registration & cleanup
         val customStrategy = object : RecallIntentStrategy {
             override val id: String = "test_decor_strategy"
             override fun matches(foldedQuery: String): Boolean = foldedQuery == "书桌预算策略测试"
@@ -356,7 +392,7 @@ class MemoraCoreTest {
         }
         MemoryRecallEngine.registerStrategy(customStrategy)
         try {
-            val customAns = MemoryRecallEngine.smartSearchMemories("书桌预算策略测试", memories)
+            val customAns = MemoryRecallEngine.smartSearchMemories("书桌预算策略测试", pool)
             assertNotNull(customAns)
             assertEquals("mem_desk", customAns!!.matchedCards.first().memoryId)
             assertTrue(customAns.headline.startsWith("自定义策略命中"))
@@ -366,7 +402,7 @@ class MemoraCoreTest {
     }
 
     @Test
-    fun cardPresentationSeamResolvesSealedHeroModelsMemoizesAndSupportsDeuteranopiaLabels() {
+    fun cardPresentationSeamResolvesPhotoAndTextHeroesAndInvalidatesOnRelatedLinks() {
         MemoryFormatters.clearCache()
         val repo = LocalMemoryRepository.instance
 
@@ -378,9 +414,17 @@ class MemoraCoreTest {
         val photoPres1 = MemoryFormatters.resolvePresentation(photoCard)
         val photoPres2 = MemoryFormatters.resolvePresentation(photoCard)
         assertSame(photoPres1, photoPres2)
-        assertTrue(photoPres1.hero is CardHeroModel.Photo)
+        assertSame(CardHeroModel.Photo, photoPres1.hero)
+        assertTrue(photoPres1.hasPhoto)
         assertEquals("◎", photoPres1.spacePrefixSymbol)
+        assertEquals("关联1", photoPres1.relationOrThreadPill)
         assertTrue(photoPres1.locationPill!!.startsWith("📍 西湖"))
+
+        // Bidirectional link mutation (changing relatedMemoryIds WITHOUT bumping syncVersion) must invalidate cache
+        val relinkedCard = photoCard.copy(relatedMemoryIds = listOf("mem_voucher", "mem_desk"))
+        val relinkedPres = MemoryFormatters.resolvePresentation(relinkedCard)
+        assertNotSame(photoPres1, relinkedPres)
+        assertEquals("关联2", relinkedPres.relationOrThreadPill)
 
         // Distance mutation invalidates presentation cache entry cleanly
         val movedPhotoCard = photoCard.copy(
@@ -391,25 +435,27 @@ class MemoraCoreTest {
         assertTrue(movedPres.locationPill!!.contains("1.3km"))
 
         val voucherPres = MemoryFormatters.resolvePresentation(voucherCard)
-        assertTrue(voucherPres.hero is CardHeroModel.CodeVoucher)
-        assertTrue(voucherPres.isProminentCodeHero)
+        val voucherHero = voucherPres.hero as CardHeroModel.TextHero
+        assertEquals("VOUCHER", voucherHero.eyebrow)
+        assertTrue(voucherHero.isProminentCode)
         assertTrue(voucherPres.urgencyPill!!.startsWith("⏰"))
 
         val noticePres = MemoryFormatters.resolvePresentation(noticeCard)
-        assertTrue(noticePres.hero is CardHeroModel.NoticeUpdate)
+        val noticeHero = noticePres.hero as CardHeroModel.TextHero
+        assertEquals("UPDATE", noticeHero.eyebrow)
+        assertFalse(noticeHero.isProminentCode)
         assertEquals("2张", noticePres.relationOrThreadPill)
 
         val privatePres = MemoryFormatters.resolvePresentation(privateCard)
-        assertTrue(privatePres.hero is CardHeroModel.PrivateVault)
+        val privateHero = privatePres.hero as CardHeroModel.TextHero
+        assertEquals("PRIVATE", privateHero.eyebrow)
         assertEquals("🔒", privatePres.spacePrefixSymbol)
         assertEquals("仅存本机", privatePres.spaceDisplayLabel)
 
-        // Hex color cache returns consistent parsed Color
         val c1 = parseHexColor("#2B1F1B")
         val c2 = parseHexColor(" #2B1F1B ")
         assertEquals(c1, c2)
 
-        // Single-source-of-truth feed filter predicate
         assertTrue(repo.matchesFeedFilter(photoCard, "feed", FeedFilterConst.DINING))
         assertFalse(repo.matchesFeedFilter(photoCard, "feed", FeedFilterConst.PRIVATE))
         assertTrue(repo.matchesFeedFilter(privateCard, "feed", FeedFilterConst.PRIVATE))
